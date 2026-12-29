@@ -815,12 +815,26 @@ static int vdbeSorterCompare(
 ** the first field of each key is a TEXT value and that the collation
 ** sequence to compare them with is BINARY.
 */
+#ifdef SQLITE_DANGER
+extern int danger_sorter_cmp_text(const void*, const void*, int);
+extern int danger_sorter_cmp_int(const void*, const void*, int);
+extern int danger_sorter_cmp_real(const void*, const void*, int);
+#endif
 static int vdbeSorterCompareText(
   SortSubtask *pTask,             /* Subtask context (for pKeyInfo) */
   int *pbKey2Cached,              /* True if pTask->pUnpacked is pKey2 */
   const void *pKey1, int nKey1,   /* Left side of comparison */
   const void *pKey2, int nKey2    /* Right side of comparison */
 ){
+#ifdef SQLITE_DANGER
+  int res = danger_sorter_cmp_text(
+    pKey1, pKey2, pTask->pSorter->pKeyInfo->aSortFlags[0]!=0
+  );
+  if( res==0 && pTask->pSorter->pKeyInfo->nKeyField>1 ){
+    res = vdbeSorterCompareTail(pTask, pbKey2Cached, pKey1, nKey1, pKey2, nKey2);
+  }
+  return res;
+#else
   const u8 * const p1 = (const u8 * const)pKey1;
   const u8 * const p2 = (const u8 * const)pKey2;
   const u8 * const v1 = &p1[ p1[0] ];   /* Pointer to value 1 */
@@ -852,6 +866,7 @@ static int vdbeSorterCompareText(
   }
 
   return res;
+#endif
 }
 
 /*
@@ -864,6 +879,15 @@ static int vdbeSorterCompareInt(
   const void *pKey1, int nKey1,   /* Left side of comparison */
   const void *pKey2, int nKey2    /* Right side of comparison */
 ){
+#ifdef SQLITE_DANGER
+  int res = danger_sorter_cmp_int(
+    pKey1, pKey2, pTask->pSorter->pKeyInfo->aSortFlags[0]!=0
+  );
+  if( res==0 && pTask->pSorter->pKeyInfo->nKeyField>1 ){
+    res = vdbeSorterCompareTail(pTask, pbKey2Cached, pKey1, nKey1, pKey2, nKey2);
+  }
+  return res;
+#else
   const u8 * const p1 = (const u8 * const)pKey1;
   const u8 * const p2 = (const u8 * const)pKey2;
   const int s1 = p1[1];                 /* Left hand serial type */
@@ -921,6 +945,7 @@ static int vdbeSorterCompareInt(
   }
 
   return res;
+#endif
 }
 
 /* Helper function for vdbeSorterCompareReal().
@@ -1053,7 +1078,17 @@ static int vdbeSorterCompareReal(
     );
   }
   assert( p1[0]<=nKey1-8 && p2[0]<=nKey2-8 );
-
+#ifdef SQLITE_DANGER
+  {
+    int res = danger_sorter_cmp_real(
+      pKey1, pKey2, pTask->pSorter->pKeyInfo->aSortFlags[0]!=0
+    );
+    if( res==0 && pTask->pSorter->pKeyInfo->nKeyField>1 ){
+      res = vdbeSorterCompareTail(pTask, pbKey2Cached, pKey1, nKey1, pKey2, nKey2);
+    }
+    return res;
+  }
+#else
   x = sqlite3Get8byte(p1 + *p1);
   swapMixedEndianFloat(x);
   assert( !IsNaN(x) );
@@ -1065,6 +1100,7 @@ static int vdbeSorterCompareReal(
   return vdbeSorterFinishRealCompare(pTask,
       pbKey2Cached, pKey1,nKey1,  pKey2,nKey2, r1, r2
   );
+#endif
 }
 
 /*

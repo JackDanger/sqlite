@@ -1809,7 +1809,19 @@ defragment_out:
 ** will be ignored if adding the extra space to the fragmentation count
 ** causes the fragmentation count to exceed 60.
 */
+#ifdef SQLITE_DANGER
+extern u8 *danger_page_find_slot(u8*, int, int, int, int*);
+extern int danger_page_free_space(u8*, int, int, int, int, int, int*);
+#endif
 static u8 *pageFindSlot(MemPage *pPg, int nByte, int *pRc){
+#ifdef SQLITE_DANGER
+  int corrupt = 0;
+  u8 *pRes = danger_page_find_slot(
+    pPg->aData, pPg->hdrOffset, (int)pPg->pBt->usableSize, nByte, &corrupt
+  );
+  if( corrupt ) *pRc = SQLITE_CORRUPT_PAGE(pPg);
+  return pRes;
+#else
   const int hdr = pPg->hdrOffset;            /* Offset to page header */
   u8 * const aData = pPg->aData;             /* Page data */
   int iAddr = hdr + 1;                       /* Address of ptr to pc */
@@ -1866,6 +1878,7 @@ static u8 *pageFindSlot(MemPage *pPg, int nByte, int *pRc){
     *pRc = SQLITE_CORRUPT_PAGE(pPg);
   }
   return 0;
+#endif
 }
 
 /*
@@ -1981,6 +1994,17 @@ static SQLITE_INLINE int allocateSpace(MemPage *pPage, int nByte, int *pIdx){
 ** routine and return SQLITE_CORRUPT if any problems are found.
 */
 static int freeSpace(MemPage *pPage, int iStart, int iSize){
+#ifdef SQLITE_DANGER
+  int rc;
+  assert( pPage->pBt!=0 );
+  assert( sqlite3PagerIswriteable(pPage->pDbPage) );
+  assert( iSize>=4 );
+  rc = danger_page_free_space(
+    pPage->aData, pPage->hdrOffset, (int)pPage->pBt->usableSize,
+    iStart, iSize, (pPage->pBt->btsFlags & BTS_FAST_SECURE)!=0, &pPage->nFree
+  );
+  return rc==11 ? SQLITE_CORRUPT_PAGE(pPage) : rc;
+#else
   int iPtr;                             /* Address of ptr to next freeblock */
   int iFreeBlk;                         /* Address of the next freeblock */
   u8 hdr;                               /* Page header size.  0 or 100 */
@@ -2076,6 +2100,7 @@ static int freeSpace(MemPage *pPage, int iStart, int iSize){
   }
   pPage->nFree += iOrigSize;
   return SQLITE_OK;
+#endif
 }
 
 /*

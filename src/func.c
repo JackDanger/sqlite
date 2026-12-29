@@ -389,6 +389,11 @@ static SQLITE_INLINE const unsigned char *substrSkipChars(
 **
 ** If p2 is negative, return the p2 characters preceding p1.
 */
+#ifdef SQLITE_DANGER
+extern void danger_substr_text_range(
+  const unsigned char*, int, i64, i64, int, const unsigned char**, u64*
+);
+#endif
 static void substrFunc(
   sqlite3_context *context,
   int argc,
@@ -418,12 +423,34 @@ static void substrFunc(
   }else{
     z = sqlite3_value_text(argv[0]);
     if( z==0 ) return;
+#ifdef SQLITE_DANGER
+    if( argc==3 ){
+      p2 = sqlite3_value_int64(argv[2]);
+      if( p2==0 && sqlite3_value_type(argv[2])==SQLITE_NULL ) return;
+    }else{
+      p2 = LARGEST_INT64;
+    }
+    if( p1==0 ){
+#ifdef SQLITE_SUBSTR_COMPATIBILITY
+      p1 = 1;
+#endif
+      if( sqlite3_value_type(argv[1])==SQLITE_NULL ) return;
+    }
+    {
+      const unsigned char *s1 = 0;
+      u64 outLen = 0;
+      danger_substr_text_range(z, sqlite3_value_bytes(argv[0]), p1, p2, argc==3, &s1, &outLen);
+      sqlite3_result_text64(context, (const char*)s1, outLen, SQLITE_TRANSIENT, SQLITE_UTF8);
+      return;
+    }
+#else
     len = 0;
     if( p1<0 ){
       for(z2=z; *z2; len++){
         SQLITE_SKIP_UTF8(z2);
       }
     }
+#endif
   }
   if( argc==3 ){
     p2 = sqlite3_value_int64(argv[2]);

@@ -1835,3 +1835,265 @@ pub unsafe extern "C" fn danger_binary_cmp(
     let rc = memcmp(p1, p2, n);
     if rc == 0 { n1 - n2 } else { rc }
 }
+
+// B-tree page free-slot lookup and space deallocation (src/btree.c: pageFindSlot, freeSpace).
+#[inline(always)]
+unsafe fn get_be16(p: *const u8) -> i32 {
+    (((*p as u16) << 8) | (*p.add(1) as u16)) as i32
+}
+#[inline(always)]
+unsafe fn put_be16(p: *mut u8, v: i32) {
+    *p = ((v >> 8) & 0xff) as u8;
+    *p.add(1) = (v & 0xff) as u8;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_page_find_slot(
+    a_data: *mut u8, hdr: i32, usable_size: i32, n_byte: i32, corrupt_out: *mut i32,
+) -> *mut u8 {
+    let mut i_addr = hdr + 1;
+    let mut pc = get_be16(a_data.add(i_addr as usize));
+    let max_pc = usable_size - n_byte;
+    while pc <= max_pc {
+        let size = get_be16(a_data.add((pc + 2) as usize));
+        let x = size - n_byte;
+        if x >= 0 {
+            if x < 4 {
+                if *a_data.add((hdr + 7) as usize) > 57 {
+                    return std::ptr::null_mut();
+                }
+                let next_lo = *a_data.add(pc as usize);
+                let next_hi = *a_data.add((pc + 1) as usize);
+                *a_data.add(i_addr as usize) = next_lo;
+                *a_data.add((i_addr + 1) as usize) = next_hi;
+                *a_data.add((hdr + 7) as usize) += x as u8;
+                return a_data.add(pc as usize);
+            } else if x + pc > max_pc {
+                *corrupt_out = 1;
+                return std::ptr::null_mut();
+            } else {
+                put_be16(a_data.add((pc + 2) as usize), x);
+            }
+            return a_data.add((pc + x) as usize);
+        }
+        i_addr = pc;
+        pc = get_be16(a_data.add(pc as usize));
+        if pc <= i_addr {
+            if pc != 0 {
+                *corrupt_out = 1;
+            }
+            return std::ptr::null_mut();
+        }
+    }
+    if pc > max_pc + n_byte - 4 {
+        *corrupt_out = 1;
+    }
+    std::ptr::null_mut()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_page_free_space(
+    data: *mut u8, hdr: i32, usable_size: i32,
+    mut i_start: i32, mut i_size: i32, fast_secure: i32, n_free: *mut i32,
+) -> i32 {
+    let i_orig_size = i_size;
+    let mut i_end = i_start + i_size;
+    let mut i_ptr = hdr + 1;
+    let mut i_free_blk: i32;
+    if *data.add((i_ptr + 1) as usize) == 0 && *data.add(i_ptr as usize) == 0 {
+        i_free_blk = 0;
+    } else {
+        loop {
+            i_free_blk = get_be16(data.add(i_ptr as usize));
+            if i_free_blk >= i_start { break; }
+            if i_free_blk <= i_ptr {
+                if i_free_blk == 0 { break; }
+                return 11;
+            }
+            i_ptr = i_free_blk;
+        }
+        if i_free_blk > usable_size - 4 { return 11; }
+        let mut n_frag = 0i32;
+        if i_free_blk != 0 && i_end + 3 >= i_free_blk {
+            n_frag = i_free_blk - i_end;
+            if i_end > i_free_blk { return 11; }
+            i_end = i_free_blk + get_be16(data.add((i_free_blk + 2) as usize));
+            if i_end > usable_size { return 11; }
+            i_size = i_end - i_start;
+            i_free_blk = get_be16(data.add(i_free_blk as usize));
+        }
+        if i_ptr > hdr + 1 {
+            let i_ptr_end = i_ptr + get_be16(data.add((i_ptr + 2) as usize));
+            if i_ptr_end + 3 >= i_start {
+                if i_ptr_end > i_start { return 11; }
+                n_frag += i_start - i_ptr_end;
+                i_size = i_end - i_ptr;
+                i_start = i_ptr;
+            }
+        }
+        let frag_slot = data.add((hdr + 7) as usize);
+        if n_frag > (*frag_slot as i32) { return 11; }
+        *frag_slot -= n_frag as u8;
+    }
+    let x = get_be16(data.add((hdr + 5) as usize));
+    if fast_secure != 0 {
+        std::ptr::write_bytes(data.add(i_start as usize), 0, i_size as usize);
+    }
+    if i_start <= x {
+        if i_start < x { return 11; }
+        if i_ptr != hdr + 1 { return 11; }
+        put_be16(data.add((hdr + 1) as usize), i_free_blk);
+        put_be16(data.add((hdr + 5) as usize), i_end);
+    } else {
+        put_be16(data.add(i_ptr as usize), i_start);
+        put_be16(data.add(i_start as usize), i_free_blk);
+        put_be16(data.add((i_start + 2) as usize), i_size);
+    }
+    *n_free += i_orig_size;
+    0
+}
+
+// Sorter key comparators (src/vdbesort.c: vdbeSorterCompareText, Int, Real).
+// Returns: <0, >0, or 0 (exact tie; caller invokes vdbeSorterCompareTail when nKeyField > 1).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_sorter_cmp_text(
+    p1: *const u8, p2: *const u8, desc: i32,
+) -> i32 {
+    let v1 = p1.add(*p1 as usize);
+    let v2 = p2.add(*p2 as usize);
+    let mut n1 = *p1.add(1) as u32;
+    if n1 >= 0x80 { danger_get_varint32(p1.add(1), &mut n1); }
+    let mut n2 = *p2.add(1) as u32;
+    if n2 >= 0x80 { danger_get_varint32(p2.add(1), &mut n2); }
+    let min_n = if n1 < n2 { n1 } else { n2 };
+    let mut res = memcmp(v1, v2, ((min_n.wrapping_sub(13)) >> 1) as usize);
+    if res == 0 {
+        res = (n1 as i32) - (n2 as i32);
+    }
+    if res != 0 && desc != 0 { -res } else { res }
+}
+
+static SORTER_INT_LEN: [u8; 10] = [0, 1, 2, 3, 4, 6, 8, 0, 0, 0];
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_sorter_cmp_int(
+    p1: *const u8, p2: *const u8, desc: i32,
+) -> i32 {
+    let s1 = *p1.add(1) as i32;
+    let s2 = *p2.add(1) as i32;
+    let v1 = p1.add(*p1 as usize);
+    let v2 = p2.add(*p2 as usize);
+    let mut res: i32;
+    if s1 == s2 {
+        let n = *SORTER_INT_LEN.as_ptr().add(s1 as usize) as usize;
+        res = 0;
+        let mut i = 0usize;
+        while i < n {
+            let d = (*v1.add(i) as i32) - (*v2.add(i) as i32);
+            if d != 0 {
+                res = d;
+                if ((*v1 ^ *v2) & 0x80) != 0 {
+                    res = if (*v1 & 0x80) != 0 { -1 } else { 1 };
+                }
+                break;
+            }
+            i += 1;
+        }
+    } else if s1 > 7 && s2 > 7 {
+        res = s1 - s2;
+    } else {
+        res = if s2 > 7 { 1 } else if s1 > 7 { -1 } else { s1 - s2 };
+        if res > 0 {
+            if (*v1 & 0x80) != 0 { res = -1; }
+        } else if (*v2 & 0x80) != 0 {
+            res = 1;
+        }
+    }
+    if res != 0 && desc != 0 { -res } else { res }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_sorter_cmp_real(
+    p1: *const u8, p2: *const u8, desc: i32,
+) -> i32 {
+    let x1 = u64::from_be(std::ptr::read_unaligned(p1.add(*p1 as usize).cast::<u64>()));
+    let x2 = u64::from_be(std::ptr::read_unaligned(p2.add(*p2 as usize).cast::<u64>()));
+    let r1 = f64::from_bits(x1);
+    let r2 = f64::from_bits(x2);
+    let res = if r1 < r2 { -1 } else if r1 > r2 { 1 } else { 0 };
+    if res != 0 && desc != 0 { -res } else { res }
+}
+
+// SQL substr() UTF-8 character skip and byte-range calculation (src/func.c).
+#[inline(always)]
+unsafe fn substr_skip_chars(mut z: *const u8, z_end: *const u8, mut n: i64) -> *const u8 {
+    if n > 0 && (z_end as usize) >= (z as usize) + 8 {
+        let z_last = z_end.sub(8);
+        loop {
+            let word = std::ptr::read_unaligned(z.cast::<u64>());
+            if ((word.wrapping_sub(0x0101_0101_0101_0101u64) | word) & 0x8080_8080_8080_8080u64) != 0 {
+                break;
+            }
+            if n <= 8 { return z.add(n as usize); }
+            z = z.add(8);
+            n -= 8;
+            if z > z_last { break; }
+        }
+    }
+    while n > 0 {
+        let b = *z;
+        if b.wrapping_sub(1) < 0x7f {
+            z = z.add(1);
+        } else if b == 0 {
+            break;
+        } else {
+            loop {
+                z = z.add(1);
+                if (*z & 0xc0) != 0x80 { break; }
+            }
+        }
+        n -= 1;
+    }
+    z
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_substr_text_range(
+    z: *const u8, n_bytes: i32, mut p1: i64, mut p2: i64, has_p2: i32,
+    start_out: *mut *const u8, len_out: *mut u64,
+) {
+    if p1 < 0 {
+        let mut len = 0i64;
+        let mut cur = z;
+        while *cur != 0 {
+            len += 1;
+            let b = *cur;
+            cur = cur.add(1);
+            if b >= 0xc0 {
+                while (*cur & 0xc0) == 0x80 { cur = cur.add(1); }
+            }
+        }
+        p1 += len;
+        if p1 < 0 {
+            if p2 < 0 {
+                p2 = 0;
+            } else if has_p2 != 0 {
+                p2 += p1;
+            }
+            p1 = 0;
+        }
+    } else if p1 > 0 {
+        p1 -= 1;
+    } else if p2 > 0 {
+        p2 -= 1;
+    }
+    if p2 < 0 {
+        if p2 < -p1 { p2 = p1; } else { p2 = -p2; }
+        p1 -= p2;
+    }
+    let z_end = z.add(n_bytes as usize);
+    let s1 = substr_skip_chars(z, z_end, p1);
+    let s2 = substr_skip_chars(s1, z_end, p2);
+    *start_out = s1;
+    *len_out = (s2 as usize - s1 as usize) as u64;
+}
