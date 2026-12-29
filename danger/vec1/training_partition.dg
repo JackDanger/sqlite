@@ -1,0 +1,71 @@
+// Sources: ext/vec1/vec1.c:ASSIGN_VECTORS_TO_JOB, vec1LloydsWork,
+// vec1JobWorkerMain, vec1JobQueueFinishJobs, and vec1JobQueueAddJob.
+// Two Lloyd's jobs own disjoint halves of four training vectors. Each job
+// writes private accumulators; the queue publishes completion before the
+// coordinator combines those accumulators.
+param JOBS: usize = 2;
+variant overlap_partition;
+variant publish_before_work;
+
+const VALUE: [u64; 4] = [2, 3, 5, 7];
+shared launched: [Atomic<bool>; JOBS] = [false, false];
+shared finished: [Atomic<bool>; JOBS] = [false, false];
+shared seen: [Atomic<u8>; 4] = [0, 0, 0, 0];
+shared partial_sum: [Atomic<u64>; JOBS] = [0, 0];
+shared partial_count: [Atomic<u64>; JOBS] = [0, 0];
+shared total_sum: Atomic<u64> = 0;
+shared total_count: Atomic<u64> = 0;
+
+proc worker[i in 0..JOBS] {
+    let start = load launched[i] until |v| v;
+    if start {
+        if publish_before_work {
+            store finished[i] = true;
+        }
+        if i == 0 {
+            store seen[0] = 1;
+            store seen[1] = 1;
+            store partial_sum[0] = VALUE[0] + VALUE[1];
+            store partial_count[0] = 2;
+        } else {
+            if overlap_partition {
+                store seen[1] = 1;
+                store seen[2] = 1;
+                store partial_sum[1] = VALUE[1] + VALUE[2];
+            } else {
+                store seen[2] = 1;
+                store seen[3] = 1;
+                store partial_sum[1] = VALUE[2] + VALUE[3];
+            }
+            store partial_count[1] = 2;
+        }
+        if !publish_before_work {
+            store finished[i] = true;
+        }
+    }
+}
+
+proc coordinator {
+    for i in 0..JOBS {
+        store launched[i] = true;
+    }
+    for i in 0..JOBS {
+        let complete = load finished[i] until |v| v;
+        fetch total_sum += load partial_sum[i];
+        fetch total_count += load partial_count[i];
+    }
+}
+
+invariant completion_publishes_private_accumulators: !(finished[0] && coordinator[0].done()) || (partial_sum[0] == 5 && partial_count[0] == 2);
+invariant completed_jobs_cover_each_vector: !coordinator[0].done() || (seen[0] == 1 && seen[1] == 1 && seen[2] == 1 && seen[3] == 1);
+invariant completed_jobs_match_expected_sum: !coordinator[0].done() || total_sum == 17;
+invariant completed_jobs_match_expected_count: !coordinator[0].done() || total_count == 4;
+invariant every_finished_job_was_launched: !(finished[0] && finished[1]) || (launched[0] && launched[1]);
+invariant first_sum_follows_vector_ownership: seen[1] != 0 || partial_sum[0] == 0;
+invariant first_count_follows_sum: partial_count[0] <= partial_sum[0];
+invariant second_sum_follows_vector_ownership: seen[3] != 0 || partial_sum[1] == 0;
+property coordinator_finishes: eventually coordinator[0].done();
+
+expect [] => pass;
+expect [overlap_partition] => violates second_sum_follows_vector_ownership;
+expect [publish_before_work] => violates completion_publishes_private_accumulators;
