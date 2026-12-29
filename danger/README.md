@@ -20,6 +20,10 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Unlock notification callback batching and wait-cycle detection | `src/notify.c:sqlite3_unlock_notify` | [`notify/unlock_notify.dg`](notify/unlock_notify.dg) | check passes; 6 expectations pass; audit strong, 28/28 mutations closed |
 | Unix and Windows VFS locking details, including process lifetime and byte-range interactions | `src/os_unix.c`, `src/os_win.c`, `src/os.c` | partially abstracted by the rollback model | no OS-level implementation equivalence claim |
 
+Run every checked model together with `danger/verify-models.sh`. Set
+`DANGER=/path/to/current/danger` when the `danger` on `PATH` is older than
+the current language features.
+
 The source scan found direct synchronization or lock-operation references in
 86 top-level `src/` files. This table names the protocol areas currently
 covered or planned. It is not evidence that every concurrent path in those
