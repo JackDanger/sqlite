@@ -8,12 +8,28 @@ properties around `sqlite3WalBeginReadTransaction()`,
 `sqlite3WalCheckpoint()` in `src/wal.c`. The read-mark rules and checkpoint
 bound are documented beside `WalCkptInfo.aReadMark[]` in the same file.
 
-The model uses one reader, two possible writers, two appended frames, and one
-checkpoint. It abstracts WAL-index memory, POSIX locks, checksum and frame
-I/O, checkpoint restart, multiple reader slots, snapshot recovery, process
-failure, and busy-handler behavior. The mutants remove the read-mark clamp or
-allow overlapping writers. This is a bounded protocol model, not an
-implementation of SQLite's WAL code.
+`restart_checkpoint.dg` covers the later RESTART/TRUNCATE barrier in
+`walCheckpoint()` (`src/wal.c`, around lines 2444–2478) and the reset performed
+by `walRestartHdr()` (around lines 2230–2254). It checks that a fully
+backfilled WAL is not restarted while a reader still holds a WAL read mark,
+that a busy restart leaves the generation intact, and that the reader is
+released after the checkpoint attempt. `skip_reader_barrier` is an expected
+bug that changes the WAL generation under a pinned reader. `no_reader` checks
+the successful restart and truncate path when no reader blocks it.
+
+This model reduces SQLite's exclusive range of WAL read-lock slots to one
+boolean and treats the restart plus truncate as a single state transition. It
+does not cover lock admission races between processes, VFS file operations,
+crashes between header reset and truncation, partial checkpoints, or WAL-index
+recovery.
+
+The protocol model uses one reader, two possible writers, two appended frames,
+and one checkpoint. It abstracts WAL-index memory, POSIX locks, checksum and
+frame I/O, checkpoint restart, multiple reader slots, snapshot recovery,
+process failure, and busy-handler behavior. The mutants remove the read-mark
+clamp or allow overlapping writers. The restart model abstracts one reader
+lock slot as noted above. These are bounded protocol models, not
+implementations of SQLite's WAL code.
 
 With a current Danger CLI:
 
@@ -22,6 +38,10 @@ danger check danger/wal/protocol.dg --brief
 danger test danger/wal/protocol.dg --brief
 danger audit danger/wal/protocol.dg --brief
 danger prove danger/wal/protocol.dg --brief
+
+danger check danger/wal/restart_checkpoint.dg --brief
+danger test danger/wal/restart_checkpoint.dg --brief
+danger audit danger/wal/restart_checkpoint.dg --brief
 ```
 
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
@@ -30,3 +50,8 @@ On the M1 Pro check at integration, `check` passed with 13 settled claims,
 `test` passed both atomicity modes for all three expectations, and `audit`
 closed all 38 breaks. `prove` is currently refused because the pinned Z3
 5.5.0 executable is missing from this machine's cache.
+
+With Danger upstream `67401ecc9d262cfc8d0d20a319c2fedba9de1c29`, the restart
+model passed `check` with 15 settled claims, `test` with 6/6 cases, and a
+strong `audit` with 24/24 generated breaks closed. These results are bounded
+to the model above.

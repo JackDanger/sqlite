@@ -1,0 +1,78 @@
+// WAL restart/truncate checkpoint barrier, reduced from src/wal.c:
+// walCheckpoint() and walRestartHdr(). A complete checkpoint may restart the
+// log only when no reader still holds a WAL read mark. In SQLite this is
+// enforced by acquiring the reader locks exclusively before changing salts,
+// resetting mxFrame/nBackfill, and truncating the WAL.
+
+variant no_reader;
+variant skip_reader_barrier;
+
+struct WalState {
+    reader_active: bool,
+    reader_epoch: u64,
+    epoch: u64,
+    wal_end: u64,
+    backfill: u64,
+    restart_count: u64,
+    busy: bool,
+    busy_reader_present: bool,
+    truncated: bool,
+}
+shared gate: Mutex<WalState> = WalState {
+    reader_active: false, reader_epoch: 0, epoch: 0, wal_end: 1,
+    backfill: 0, restart_count: 0, busy: false, busy_reader_present: false,
+    truncated: false,
+};
+shared release_reader: bool = false;
+
+proc Reader {
+    if !no_reader {
+        lock state = gate {
+            state.reader_epoch = state.epoch;
+            state.reader_active = true;
+        }
+        let released = load release_reader until |v| v;
+        lock state = gate {
+            state.reader_active = false;
+        }
+    }
+}
+
+proc RestartCheckpoint {
+    lock state = gate {
+        // walCheckpoint() may backfill only through the safe frame. This
+        // model's sole WAL frame is safe to backfill before restart.
+        state.backfill = state.wal_end;
+        if state.backfill == state.wal_end {
+          if state.reader_active && !skip_reader_barrier {
+            // The exclusive reader-lock range is busy. SQLite returns BUSY
+            // without changing the WAL generation or truncating the file.
+            state.busy = true;
+            state.busy_reader_present = state.reader_active;
+          } else {
+            // Models walRestartHdr() followed by the optional TRUNCATE.
+            state.epoch += 1;
+            state.wal_end = 0;
+            state.backfill = 0;
+            state.restart_count = 1;
+            state.truncated = true;
+          }
+        }
+    }
+    store release_reader = true;
+}
+
+invariant active_reader_keeps_its_wal_epoch: !gate.reader_active || gate.reader_epoch == gate.epoch;
+invariant backfill_is_inside_current_log: gate.backfill <= gate.wal_end;
+invariant restart_was_checkpointed: gate.restart_count == 0 || gate.backfill == 0;
+invariant truncation_requires_restart: gate.truncated == (gate.restart_count > 0);
+invariant busy_does_not_restart: !gate.busy || gate.restart_count == 0;
+invariant busy_means_reader_lock_was_held: !gate.busy || gate.busy_reader_present;
+invariant completed_checkpoint_backfills_all: !RestartCheckpoint[0].done() || gate.wal_end == gate.backfill || gate.busy;
+invariant checkpoint_returns_busy_or_restarts: !RestartCheckpoint[0].done() || gate.busy || gate.restart_count == 1;
+invariant reader_holds_snapshot_until_checkpoint: no_reader || !Reader[0].done() || RestartCheckpoint[0].done();
+invariant completed_reader_keeps_epoch: no_reader || !(Reader[0].done() && RestartCheckpoint[0].done()) || gate.reader_epoch == gate.epoch;
+property reader_finishes: always eventually Reader[0].done();
+expect [] => pass;
+expect [no_reader] => pass;
+expect [skip_reader_barrier] => violates active_reader_keeps_its_wal_epoch;
