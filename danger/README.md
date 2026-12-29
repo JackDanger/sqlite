@@ -31,6 +31,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Incremental sorter double-buffer handoff and worker refill publication | `src/vdbesort.c:vdbeSorterRewind`, `vdbeSorterNext` | [`sorter/incr_double_buffer.dg`](sorter/incr_double_buffer.dg) | check passes; 8 expectations pass; audit strong, 29/29 mutations closed |
 | Unlock notification callback batching and wait-cycle detection | `src/notify.c:sqlite3_unlock_notify` | [`notify/unlock_notify.dg`](notify/unlock_notify.dg) | check passes; 6 expectations pass; audit strong, 28/28 mutations closed |
 | POSIX deferred close while same-process inode locks remain held | `src/os_unix.c:setPendingFd`, `closePendingFds`, `unixClose` | [`os_locks/posix_close.dg`](os_locks/posix_close.dg) | check passes; 6 expectations pass; audit strong, 26/26 mutations closed |
+| POSIX same-process RESERVED→PENDING→EXCLUSIVE upgrade and reader drain | `src/os_unix.c:unixLock`, `posixUnlock` | [`os_locks/posix_pending_upgrade.dg`](os_locks/posix_pending_upgrade.dg) | check passes; 8 expectations pass; audit strong, 49/49 mutations closed |
 | POSIX WAL shared-memory node lifetime across final unmap and concurrent map | `src/os_unix.c:unixShmMap`, `unixShmUnmap`, `unixShmPurge` | [`os_locks/shm_node_lifetime.dg`](os_locks/shm_node_lifetime.dg) | check passes; 4 expectations pass; audit strong, 14/14 mutations closed; 3 abstraction accepts |
 | Windows pending-byte reader admission and writer gate | `src/os_win.c:winLock` | [`os_locks/windows_pending_gate.dg`](os_locks/windows_pending_gate.dg) | check passes; 6 expectations pass; audit strong, 32/32 mutations closed; proof settles all claims |
 | Other Unix VFS lock details, byte-range and process-lifetime interactions | `src/os_unix.c`, `src/os.c` | partly modeled | no OS-level implementation equivalence claim |
@@ -46,7 +47,6 @@ All 24 current `.dg` models passed `check`, `test`, and strong mutation audit.
 
 An independent source review found these core areas still unmodeled:
 
-- POSIX inode lock promotion, downgrade and release paths in `src/os_unix.c`.
 
 Bundled extension surfaces remain too: RBU VFS mutexes and asynchronous OPFS
 workers under `ext/wasm/api`. A reviewed source
