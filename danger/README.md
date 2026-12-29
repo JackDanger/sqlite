@@ -2,8 +2,22 @@
 
 The checkout contains the complete SQLite upstream source at commit
 `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`. The `.dg` files below are
-executable concurrency models of selected protocols. The optional [native build](native/lib.dg) replaces the automatic extension
-lookup, registration, cancellation and reset critical sections in SQLite. It also runs 64-bit global status updates and snapshots in Danger. Danger manages B-tree mutex recursion and ordering, the shared-cache table lock list and Unix WAL slot transitions. Danger also manages online backup list updates and restart callbacks. Page pin, unpin and hash removal also run in Danger. With unlock notifications enabled, Danger manages the wait list and cycle detection. Danger also handles Unix worker fallback, result collection and sorter join order. The remaining SQL engine runs in C.
+executable concurrency models of selected protocols. The [native build](native/lib.dg)
+exports **124 Danger symbols** (~5,500 lines) linked into SQLite via `mir-llvm`
+with full cross-language LLVM LTO, replacing critical paths across 23 SQLite
+subsystems: automatic-extension registry, 64-bit status counters, B-tree mutex
+recursion/ordering/cell parsing/defragmentation/dropCell/allocateSpace/insertCell/table &
+index binary search, shared-cache table locks, Unix WAL slot transitions/protocol/hash &
+frame lookup, POSIX VFS locks & deferred close, online backup list and restart,
+page-cache lookup/pin/unpin/hash removal, unlock-notify wait list, Unix worker
+fallback and threaded sorter merge/sort/comparators, named in-memory database
+locking, allocator hard-limit check, ChaCha20 PRNG, Bitvec, Hash table, Varints,
+interrupt/statement lifetime, SQL lexer (`sqlite3GetToken`) & completeness DFA
+(`sqlite3_incomplete`), VDBE record deserialization/comparison/Bloom filter hash/Mem
+numeric helpers, RowSet merge/sort/tree/forest, SQL scalar functions (`LIKE`/`GLOB`,
+`substr`, `instr`, `upper`, `lower`, `hex`, zero-alloc `trim`), JSONB payload/int
+parsing, Date/Time Julian calendar math, `pager_cksum`, `printf` integer/radix/ordinal
+formatting, and query-planner `LogEst`/`WhereOrSet`/`whereSortingCost`.
 Run `bench/build-native.sh /tmp/sqlite-pair --functional` to build both configurations.
 Omit `--functional` for the release MIR and LLVM build on arm64 macOS. The registry model
 checks an abstraction and does not prove the FFI implementation.
@@ -49,7 +63,7 @@ Run every checked model together with `danger/verify-models.sh`. Set
 `DANGER=/path/to/current/danger` when the `danger` on `PATH` is older than
 the current language features.
 
-The latest full suite run used Danger `ab096c460cab5c558e6a755e0379b982ae5dc9bb`.
+The latest full suite run used Danger rebased on `a9ae4418f` (`ab82744e9` with hyper-optimized `mir-llvm`).
 All 33 current `.dg` models passed `check`, `test`, and strong mutation audit.
 
 ## Remaining concurrency surfaces

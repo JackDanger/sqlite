@@ -340,3 +340,35 @@ Paired alternating medians on Apple M1 Pro (release MIR + LLVM LTO):
 | `shared attached` (20,000 opposite joins) | 0.0674 s | **0.0631 s** | **-6.38%** |
 | `status` (200,000 alloc/snapshot/free) | 0.0400 s | **0.0356 s** | **-11.00%** |
 | `opens mixed` (40,000 opens + 10,000 updates) | 0.2566 s | **0.2527 s** | **-1.52%** |
+
+## Broad engine port (124 Danger exports, Waves 1–9)
+
+After porting the hot core-engine subsystems across Waves 1–9 (`sqlite3GetToken`,
+`sqlite3_incomplete`, `sqlite3VdbeSerialGet`, `sqlite3VdbeRecordCompareWithSkip`,
+`sqlite3MemCompare`, `sqlite3IntFloatCompare`, `sqlite3BtreeTableMoveto` &
+`sqlite3BtreeIndexMoveto` binary searches, `btreeParseCellPtr*`, `defragmentPage`,
+`dropCell`, `allocateSpace`, `insertCell`/`insertCellFast`, `pcache1FetchNoMutex`
+lookup, `walFindFrame`/`walFramePgno`, `vdbeSorterSort`/`vdbeSorterMerge`,
+`RowSet` tree/merge/sort/forest, `filterHash`, `pager_cksum`, `LIKE`/`GLOB`,
+`substr`/`instr`/`upper`/`lower`/`hex`/zero-alloc `trim`, `jsonbPayloadSize` &
+`jsonConvertInteger`, `date.c` Julian calendar math, `sqlite3Int64ToText`,
+`printf` integer/radix/ordinal formatter, `sqlite3LogEst*`, and `where.c`
+`whereSortingCost`/`whereOrInsert`/`sqlite3WhereGetMask`/`whereRangeAdjust`),
+every `speedtest1 --verify` hash (`main`, `cte`, `--journal wal`) and all 13
+`compare-native.py` micro-benchmarks match upstream bit-for-bit.
+
+Paired alternating medians on Apple M1 Pro (release MIR + LLVM LTO, `1bf5368`):
+
+| Workload | Stock SQLite | Danger SQLite | Delta |
+|---|---:|---:|---:|
+| `speedtest1 main` (`:memory:`, size 25, 10 pairs) | 0.4622 s | **0.4489 s** | **-2.87%** |
+| `speedtest1 cte` (`:memory:`, size 100, 10 pairs) | 1.3200 s | **1.1571 s** | **-12.34%** (9/10 wins) |
+| `speedtest1 main` (`--big-transactions :memory:`, 8 pairs) | 0.4595 s | **0.4392 s** | **-4.42%** |
+| `opens` (4 threads × 10,000 opens, 8 pairs) | 0.4290 s | **0.3781 s** | **-11.86%** |
+| `sort` (4 workers, 8 pairs) | 0.0653 s | **0.0633 s** | **-3.06%** |
+| `sort fallback` (forced inline, 8 pairs) | 0.0935 s | **0.0923 s** | **-1.28%** |
+| `heap` (allocator alarm, 8 pairs) | 0.0386 s | **0.0378 s** | **-2.07%** |
+| `cache` (pcache1, 8 pairs) | 0.1127 s | **0.1107 s** | **-1.77%** |
+| `shared attached` (B-tree contention, 8 pairs) | 0.0512 s | **0.0504 s** | **-1.56%** |
+| `notify` (unlock-notify, 8 pairs) | 0.0257 s | **0.0256 s** | **-0.39%** |
+| `backup` (online backup, 8 pairs) | 0.0515 s | **0.0513 s** | **-0.39%** |
