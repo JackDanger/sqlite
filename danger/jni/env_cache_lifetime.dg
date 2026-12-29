@@ -1,0 +1,76 @@
+// S3JniEnv__get() and S3JniEnv_uncache() both hold envCache.mutex while
+// moving rows between aHead and aFree. Two attached JVM threads may call JNI
+// concurrently with distinct, thread-bound JNIEnv values.
+// Source: ext/jni/src/c/sqlite3-jni.c:S3JniEnv__get,
+//        S3JniEnv_uncache, sqlite3_java_uncache_thread.
+
+variant get_without_env_mutex;
+variant uncache_without_env_mutex;
+
+shared env_cache_mutex: Mutex<bool> = false;
+shared free_row: Atomic<bool> = true;
+shared cached: [Atomic<bool>; 2] = [false; 2];
+shared allocated_rows: Atomic<u8> = 1;
+shared live_rows: Atomic<u8> = 0;
+shared ready_to_uncache: Atomic<u8> = 0;
+
+proc env_thread[i in 0..2] {
+    if get_without_env_mutex {
+        // Source mutation: both threads may observe and claim the same free row.
+        if !load cached[i] {
+            if load free_row {
+                store free_row = false;
+            } else {
+                fetch allocated_rows += 1;
+            }
+            fetch live_rows += 1;
+            store cached[i] = true;
+        }
+    } else {
+        lock cache = env_cache_mutex {
+            if !load cached[i] {
+                if load free_row {
+                    store free_row = false;
+                } else {
+                    fetch allocated_rows += 1;
+                }
+                fetch live_rows += 1;
+                store cached[i] = true;
+            }
+        }
+    }
+
+    // Keep both per-env entries live before racing their free-list removals.
+    fetch ready_to_uncache += 1;
+    let ready = load ready_to_uncache until |v| v == 2;
+    label begin_uncache;
+    if uncache_without_env_mutex {
+        // Mutant: concurrent read/modify/write of list accounting can lose a removal.
+        let old_live = load live_rows;
+        if load cached[i] {
+            store cached[i] = false;
+            store live_rows = old_live - 1;
+            store free_row = true;
+        }
+    } else {
+        lock cache = env_cache_mutex {
+            let old_live = load live_rows;
+            if load cached[i] {
+                store cached[i] = false;
+                store live_rows = old_live - 1;
+                store free_row = true;
+            }
+        }
+    }
+}
+
+invariant live_cache_rows_have_storage: live_rows <= allocated_rows;
+invariant cache_rows_are_reclaimed: !env_thread[0].done() || !env_thread[1].done() || live_rows == 0;
+invariant wait_for_both_entries_before_uncache: forall i in 0..2 { !env_thread[i].at(begin_uncache) || ready_to_uncache == 2 };
+invariant published_entry_has_live_row: (!cached[0] || live_rows > 0) && (!cached[1] || live_rows > 0);
+invariant full_cache_has_no_free_row: !(live_rows == 2 && free_row);
+invariant finished_cache_is_reusable: !env_thread[0].done() || !env_thread[1].done() || free_row;
+
+expect [] => pass;
+expect [get_without_env_mutex] => violates live_cache_rows_have_storage;
+expect [uncache_without_env_mutex] => violates cache_rows_are_reclaimed;
