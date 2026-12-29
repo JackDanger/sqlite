@@ -57,9 +57,12 @@ All failures in completed models so far are deliberate mutations. One
 `src/loadext.c`: `sqlite3AutoLoadExtensions()` reads `wsdAutoext.nExt` before
 locking, while registration, cancellation and reset write that field under
 `SQLITE_MUTEX_STATIC_MAIN`. `sqlite3_open()` reaches the read on a different
-connection mutex. The source does not yet establish whether callers are
-required to serialize registration with open. A source-backed model and API
-contract review are in progress; this is not yet a confirmed SQLite defect.
+connection mutex. The API documentation in `src/sqlite.h.in` says registered
+extensions run for each new connection, and `openDatabase()` calls the helper
+at `src/main.c:3725`. SQLite's threading documentation allows simultaneous
+use of separate connections. It does not explicitly state whether registration
+may overlap an open, so this remains unconfirmed. A source-backed model and
+API contract review are in progress; this is not a confirmed SQLite defect.
 
 A literal scan for mutex, B-tree, pager, WAL, VFS-lock, pthread, and atomic
 operation names found candidates in 86 files across `src/` and `ext/`. The
