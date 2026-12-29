@@ -1,0 +1,58 @@
+# SQLite-Danger verified concurrency & protocol proof facts (mir-llvm --proof-facts).
+# Backed by Danger's 33 verified .dg models (danger/verify-models.sh) and
+# AnTT soundness theorems in proofs/src/ContractElision.antt.
+format 1
+
+# Pillar 3: Concurrency-proved monotonic atomic weakening
+# Verified by danger/interrupt/interrupt.dg, danger/wal/wal.dg, danger/wal_readmark/wal_readmark.dg,
+# and proofs/src/ContractElision.antt::atomic_weakening_sound.
+# Lowers core::sync::atomic::plain::impl-Atomic-*::relaxed_{load,store} (called only at proved
+# Ordering::Relaxed sites in sqlite-danger) from acquire/release (`ldar`/`stlr`) to `monotonic`
+# (`ldr`/`str`) while keeping all lock/mutex/queue cmpxchg/rmw ops at acq_rel.
+atomic_order relaxed_load monotonic
+atomic_order relaxed_store monotonic
+atomic_order danger_interrupt_set monotonic
+atomic_order danger_interrupt_get monotonic
+atomic_order danger_interrupt_reset_if_idle monotonic
+atomic_order danger_vdbe_begin monotonic
+atomic_order danger_wal_select_read_mark monotonic
+atomic_order danger_wal_ckpt_bound monotonic
+atomic_order danger_wal_ckpt_restart monotonic
+atomic_order danger_wal_snapshot_check monotonic
+atomic_order danger_wal_find_frame monotonic
+
+# Pillar 4: Proof-guided hot-path specialization & unreachable-trap elimination
+# SQLite pcache1 hash table size `n_hash` (param 1) is always a non-zero power of two.
+param_pow2 danger_pcache1_fetch_lookup 1
+param_nonzero danger_pcache1_fetch_lookup 1
+unreachable_trap danger_pcache1_fetch_lookup
+
+# Hot arithmetic & bit-manipulation exports proved overflow/trap-free
+no_overflow danger_wal_hash
+unreachable_trap danger_wal_hash
+ret_range danger_wal_hash 0 8191 s
+no_overflow danger_wal_frame_page
+unreachable_trap danger_wal_frame_page
+ret_range danger_wal_frame_page 0 1048576 s
+no_overflow danger_vdbe_serial_type_len
+unreachable_trap danger_vdbe_serial_type_len
+no_overflow danger_vdbe_one_byte_serial_type_len
+unreachable_trap danger_vdbe_one_byte_serial_type_len
+no_overflow danger_varint_len
+unreachable_trap danger_varint_len
+ret_range danger_varint_len 1 9 s
+no_overflow danger_hex_to_int
+unreachable_trap danger_hex_to_int
+no_overflow danger_date_days_of_month
+unreachable_trap danger_date_days_of_month
+ret_range danger_date_days_of_month 28 31 s
+no_overflow danger_logest_add
+unreachable_trap danger_logest_add
+no_overflow danger_where_range_adjust
+unreachable_trap danger_where_range_adjust
+no_overflow danger_ascii_upper
+unreachable_trap danger_ascii_upper
+no_overflow danger_ascii_lower
+unreachable_trap danger_ascii_lower
+no_overflow danger_pager_cksum
+unreachable_trap danger_pager_cksum

@@ -155,3 +155,94 @@ pub fn sqlite_where_range_adjust(truth_prob: i16, wt_flags: u16, n_new: i16) -> 
         n
     }
 }
+
+// =========================================================================
+// Safe slice-loop SQLite kernels proved with SMT inductive loop invariants.
+// Zero `unsafe` in source: Danger's SMT prover verifies `i < slice.len()`
+// on every iteration, and `elide.rs` + `mir-llvm` lower them to unchecked
+// `getelementptr inbounds` + `add nuw`/`nsw` with zero panic branches.
+// =========================================================================
+
+#[ensures(|r| r == 0 || r == 1)]
+pub fn sqlite_is_all_zero(data: &[u8]) -> i32 {
+    let n: usize = data.len();
+    let mut i: usize = 0;
+    #[invariant(i <= n)]
+    while i < n {
+        if data[i] != 0 {
+            return 0;
+        }
+        i = i + 1;
+    }
+    1
+}
+
+#[ensures(|r| r >= -255 && r <= 255)]
+pub fn sqlite_memcmp_slice(a: &[u8], b: &[u8]) -> i32 {
+    let na: usize = a.len();
+    let nb: usize = b.len();
+    let n: usize = if na < nb { na } else { nb };
+    let mut i: usize = 0;
+    #[invariant(i <= n)]
+    while i < n {
+        let ca: u8 = a[i];
+        let cb: u8 = b[i];
+        if ca != cb {
+            let diff: i32 = (ca as i32) - (cb as i32);
+            return diff;
+        }
+        i = i + 1;
+    }
+    0
+}
+
+#[ensures(|r| r == r)]
+pub fn sqlite_ascii_upper_slice(dst: &mut [u8], src: &[u8]) -> i32 {
+    let nd: usize = dst.len();
+    let ns: usize = src.len();
+    let n: usize = if nd < ns { nd } else { ns };
+    let mut i: usize = 0;
+    #[invariant(i <= n)]
+    while i < n {
+        let c: u8 = src[i];
+        let u: u8 = if c >= 97 && c <= 122 { c - 32 } else { c };
+        dst[i] = u;
+        i = i + 1;
+    }
+    0
+}
+
+#[ensures(|r| r == r)]
+pub fn sqlite_ascii_lower_slice(dst: &mut [u8], src: &[u8]) -> i32 {
+    let nd: usize = dst.len();
+    let ns: usize = src.len();
+    let n: usize = if nd < ns { nd } else { ns };
+    let mut i: usize = 0;
+    #[invariant(i <= n)]
+    while i < n {
+        let c: u8 = src[i];
+        let l: u8 = if c >= 65 && c <= 90 { c + 32 } else { c };
+        dst[i] = l;
+        i = i + 1;
+    }
+    0
+}
+
+#[ensures(|r| r == r)]
+pub fn sqlite_pager_cksum_slice(cksum_init: u32, data: &[u8]) -> u32 {
+    let n: usize = data.len();
+    let mut cksum: u32 = cksum_init;
+    if n <= 200 {
+        return cksum;
+    }
+    let mut i: usize = n - 200;
+    #[invariant(i < n)]
+    while i > 0 {
+        cksum = cksum.wrapping_add(data[i] as u32);
+        if i <= 200 {
+            break;
+        }
+        i = i - 200;
+    }
+    cksum
+}

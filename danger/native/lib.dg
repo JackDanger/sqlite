@@ -3662,28 +3662,21 @@ unsafe fn decode_be_f64_bits(buf: *const u8) -> u64 {
 
 #[inline(always)]
 unsafe fn is_all_zero_bytes(z: *const u8, n: usize) -> bool {
-    let mut k = 0usize;
-    while k < n {
-        if *z.add(k) != 0 {
-            return false;
-        }
-        k += 1;
+    if n == 0 {
+        return true;
     }
-    true
+    sqlite_is_all_zero(core::slice::from_raw_parts(z, n)) != 0
 }
 
 #[inline(always)]
 unsafe fn memcmp_bytes(a: *const u8, b: *const u8, n: usize) -> i32 {
-    let mut k = 0usize;
-    while k < n {
-        let ca = *a.add(k);
-        let cb = *b.add(k);
-        if ca != cb {
-            return (ca as i32) - (cb as i32);
-        }
-        k += 1;
+    if n == 0 {
+        return 0;
     }
-    0
+    sqlite_memcmp_slice(
+        core::slice::from_raw_parts(a, n),
+        core::slice::from_raw_parts(b, n),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -4074,25 +4067,26 @@ pub unsafe extern "C" fn danger_instr_search(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_ascii_upper(dst: *mut u8, src: *const u8, n: i32) {
-    let mut i = 0usize;
-    let len = n as usize;
-    let ctype = CTYPE_MAP.as_ptr();
-    while i < len {
-        let c = *src.add(i);
-        *dst.add(i) = c & !(*ctype.add(c as usize) & 0x20);
-        i += 1;
+    if n <= 0 {
+        return;
     }
+    let len = n as usize;
+    let _ = sqlite_ascii_upper_slice(
+        core::slice::from_raw_parts_mut(dst, len),
+        core::slice::from_raw_parts(src, len),
+    );
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_ascii_lower(dst: *mut u8, src: *const u8, n: i32) {
-    let mut i = 0usize;
-    let len = n as usize;
-    let tbl = UPPER_TO_LOWER.as_ptr();
-    while i < len {
-        *dst.add(i) = *tbl.add(*src.add(i) as usize);
-        i += 1;
+    if n <= 0 {
+        return;
     }
+    let len = n as usize;
+    let _ = sqlite_ascii_lower_slice(
+        core::slice::from_raw_parts_mut(dst, len),
+        core::slice::from_raw_parts(src, len),
+    );
 }
 
 const HEX_DIGITS: [u8; 16] = *b"0123456789ABCDEF";
@@ -4713,16 +4707,14 @@ pub unsafe extern "C" fn danger_btree_allocate_space(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_pager_cksum(
-    mut cksum: u32,
+    cksum: u32,
     page_size: i32,
     a_data: *const u8,
 ) -> u32 {
-    let mut i = page_size - 200;
-    while i > 0 {
-        cksum = cksum.wrapping_add(*a_data.add(i as usize) as u32);
-        i -= 200;
+    if page_size <= 200 {
+        return cksum;
     }
-    cksum
+    sqlite_pager_cksum_slice(cksum, core::slice::from_raw_parts(a_data, page_size as usize))
 }
 
 #[unsafe(no_mangle)]
