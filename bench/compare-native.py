@@ -6,7 +6,7 @@ import sys
 import time
 
 directory = Path(sys.argv[1]).resolve()
-for workload, args in [('opens', []), ('speedtest1', ['--testset', 'main', '--size', '25', '--big-transactions', ':memory:'])]:
+for workload, args in [('opens', []), ('opens', ['mixed']), ('speedtest1', ['--testset', 'main', '--size', '25', '--big-transactions', ':memory:'])]:
     samples = {'upstream': [], 'danger': []}
     for i in range(8):
         for variant in list(samples)[::1 if i % 2 == 0 else -1]:
@@ -15,5 +15,5 @@ for workload, args in [('opens', []), ('speedtest1', ['--testset', 'main', '--si
                            check=True, stdout=subprocess.DEVNULL)
             samples[variant].append(time.perf_counter() - start)
     for variant, values in samples.items():
-        print(workload, variant, 'median seconds', round(statistics.median(values), 4),
+        print(workload, args, variant, 'median seconds', round(statistics.median(values), 4),
               [round(x, 4) for x in values], flush=True)

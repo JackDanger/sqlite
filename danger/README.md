@@ -3,7 +3,7 @@
 The checkout contains the complete SQLite upstream source at commit
 `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`. The `.dg` files below are
 executable concurrency models of selected protocols. The optional [native build](native/lib.dg) replaces the automatic extension
-lookup critical section in SQLite. The rest of the SQL engine still runs in C.
+lookup, registration, cancellation and reset critical sections in SQLite. The rest of the SQL engine still runs in C.
 Run `bench/build-native.sh /tmp/sqlite-pair` to build both configurations.
 Danger uses its rustc backend for the static library. The registry model
 checks an abstraction and does not prove the FFI implementation.

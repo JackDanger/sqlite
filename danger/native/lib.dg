@@ -18,3 +18,61 @@ pub unsafe extern "C" fn danger_extension_at(
     leave(mutex);
     found as i32
 }
+
+// Callers supply SQLite's allocator so fault injection and heap limits apply.
+// All pointers refer to the same live registry as danger_extension_at.
+#[no_mangle]
+pub unsafe extern "C" fn danger_register(
+    mutex: *mut c_void, enter: Lock, leave: Lock,
+    count: *mut u32, table: *mut *mut Entry, entry: Entry,
+    resize: unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void,
+) -> i32 {
+    enter(mutex);
+    let n = *count as usize;
+    let mut ok = true;
+    if !(0..n).any(|i| (*(*table).add(i)).map(|f| f as usize) == entry.map(|f| f as usize)) {
+        let bytes = (n as u64 + 1) * std::mem::size_of::<Entry>() as u64;
+        if bytes > isize::MAX as u64 || *count == u32::MAX {
+            ok = false;
+        } else {
+            let next = resize((*table).cast(), bytes).cast::<Entry>();
+            ok = !next.is_null();
+            if ok {
+                *table = next;
+                *next.add(n) = entry;
+                *count += 1;
+            }
+        }
+    }
+    leave(mutex);
+    ok as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn danger_cancel(
+    mutex: *mut c_void, enter: Lock, leave: Lock,
+    count: *mut u32, table: *mut *mut Entry, entry: Entry,
+) -> i32 {
+    enter(mutex);
+    let found = (0..*count as usize).rev().find(|&i|
+        (*(*table).add(i)).map(|f| f as usize) == entry.map(|f| f as usize));
+    if let Some(i) = found {
+        *count -= 1;
+        *(*table).add(i) = *(*table).add(*count as usize);
+    }
+    leave(mutex);
+    found.is_some() as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn danger_reset(
+    mutex: *mut c_void, enter: Lock, leave: Lock,
+    count: *mut u32, table: *mut *mut Entry,
+    free: unsafe extern "C" fn(*mut c_void),
+) {
+    enter(mutex);
+    free((*table).cast());
+    *table = std::ptr::null_mut();
+    *count = 0;
+    leave(mutex);
+}

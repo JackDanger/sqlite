@@ -55,7 +55,7 @@ engine yet. The complete SQLite engine remains C; the `.dg` models do not execut
 database files. A Danger runtime result belongs here after a compatible engine and the same SQL
 workload exist on both sides.
 
-## Native extension lookup
+## Native extension registry
 
 Run `bench/build-native.sh /tmp/sqlite-pair` then
 `python3 bench/compare-native.py /tmp/sqlite-pair`. Both builds use the same
@@ -66,12 +66,17 @@ On the M1 Pro, eight alternating pairs gave these median elapsed seconds.
 
 | In-memory workload | Original C path | Danger lookup |
 |---|---:|---:|
-| Four threads opening and closing 10,000 databases each | 0.3325 | 0.3320 |
-| speedtest1 main size 25, big transactions | 0.3970 | 0.3971 |
+| Four threads opening and closing 10,000 databases each | 0.3280 | 0.3344 |
+| Same opens with a fifth thread doing 10,000 register/remove cycles | 0.3365 | 0.3327 |
+| speedtest1 main size 25, big transactions | 0.3943 | 0.3953 |
 
-The first Danger SQL run took 0.5264 seconds and is included. The remaining
-seven took 0.3957–0.3986 seconds. Neither median gap establishes a winner.
-The opens program registers, invokes and cancels one callback before the
-threaded empty-registry phase. It does not exercise concurrent registration.
+Both first SQL runs took about 0.53 seconds and are included. All three
+workloads have overlapping timing ranges. Empty opens now always take the
+main mutex in Danger, a potential cost on the common path.
+
+The opens benchmark checks that duplicate registration invokes one callback
+and cancellation succeeds only once. In mixed mode a writer alternates
+cancel and reset after each registration. Scheduling determines the actual
+overlap with the four openers. No callback is required during this interval.
 The default speedtest1 mix failed on the original path with a missing config
 table using :memory:, so the comparison explicitly selects main.

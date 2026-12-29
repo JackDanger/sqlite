@@ -808,6 +808,26 @@ static SQLITE_WSD struct sqlite3AutoExtList {
 #endif
 
 
+#ifdef SQLITE_DANGER
+typedef void (*DangerEntry)(void);
+static void dangerEnter(void *p){ sqlite3_mutex_enter((sqlite3_mutex*)p); }
+static void dangerLeave(void *p){ sqlite3_mutex_leave((sqlite3_mutex*)p); }
+extern int danger_extension_at(void*, void(*)(void*), void(*)(void*),
+                               const u32*, DangerEntry**, u32, DangerEntry*);
+#if SQLITE_THREADSAFE
+# define DANGER_MAIN mutex
+#else
+# define DANGER_MAIN 0
+#endif
+#define DANGER_REGISTRY DANGER_MAIN, dangerEnter, dangerLeave, \
+                        &wsdAutoext.nExt, &wsdAutoext.aExt
+typedef void (*DangerLock)(void*);
+extern int danger_register(void*, DangerLock, DangerLock, u32*, DangerEntry**,
+                           DangerEntry, void*(*)(void*,sqlite3_uint64));
+extern int danger_cancel(void*, DangerLock, DangerLock, u32*, DangerEntry**, DangerEntry);
+extern void danger_reset(void*, DangerLock, DangerLock, u32*, DangerEntry**, void(*)(void*));
+#endif
+
 /*
 ** Register a statically linked extension that is automatically
 ** loaded by every new database connection.
@@ -826,11 +846,18 @@ int sqlite3_auto_extension(
   }else
 #endif
   {
+#ifndef SQLITE_DANGER
     u32 i;
+#endif
 #if SQLITE_THREADSAFE
     sqlite3_mutex *mutex = sqlite3MutexAlloc(SQLITE_MUTEX_STATIC_MAIN);
 #endif
     wsdAutoextInit;
+#ifdef SQLITE_DANGER
+    if( !danger_register(DANGER_REGISTRY, xInit, sqlite3_realloc64) ){
+      rc = SQLITE_NOMEM_BKPT;
+    }
+#else
     sqlite3_mutex_enter(mutex);
     for(i=0; i<wsdAutoext.nExt; i++){
       if( wsdAutoext.aExt[i]==xInit ) break;
@@ -848,6 +875,7 @@ int sqlite3_auto_extension(
       }
     }
     sqlite3_mutex_leave(mutex);
+#endif
     assert( (rc&0xff)==rc );
     return rc;
   }
@@ -875,11 +903,16 @@ int sqlite3_cancel_auto_extension(
 #if SQLITE_THREADSAFE
     sqlite3_mutex *mutex = sqlite3MutexAlloc(SQLITE_MUTEX_STATIC_MAIN);
 #endif
+#ifndef SQLITE_DANGER
     int i;
+#endif
     wsdAutoextInit;
 #ifdef SQLITE_ENABLE_API_ARMOR
     if( xInit==0 ) return 0;
 #endif
+#ifdef SQLITE_DANGER
+    n = danger_cancel(DANGER_REGISTRY, xInit);
+#else
     sqlite3_mutex_enter(mutex);
     for(i=(int)wsdAutoext.nExt-1; i>=0; i--){
       if( wsdAutoext.aExt[i]==xInit ){
@@ -890,6 +923,7 @@ int sqlite3_cancel_auto_extension(
       }
     }
     sqlite3_mutex_leave(mutex);
+#endif
   }
   return n;
 }
@@ -906,11 +940,15 @@ void sqlite3_reset_auto_extension(void){
     sqlite3_mutex *mutex = sqlite3MutexAlloc(SQLITE_MUTEX_STATIC_MAIN);
 #endif
     wsdAutoextInit;
+#ifdef SQLITE_DANGER
+    danger_reset(DANGER_REGISTRY, sqlite3_free);
+#else
     sqlite3_mutex_enter(mutex);
     sqlite3_free(wsdAutoext.aExt);
     wsdAutoext.aExt = 0;
     wsdAutoext.nExt = 0;
     sqlite3_mutex_leave(mutex);
+#endif
   }
 }
 
@@ -919,14 +957,6 @@ void sqlite3_reset_auto_extension(void){
 **
 ** If anything goes wrong, set an error in the database connection.
 */
-#ifdef SQLITE_DANGER
-typedef void (*DangerEntry)(void);
-static void dangerEnter(void *p){ sqlite3_mutex_enter((sqlite3_mutex*)p); }
-static void dangerLeave(void *p){ sqlite3_mutex_leave((sqlite3_mutex*)p); }
-extern int danger_extension_at(void*, void(*)(void*), void(*)(void*),
-                               const u32*, DangerEntry**, u32, DangerEntry*);
-#endif
-
 void sqlite3AutoLoadExtensions(sqlite3 *db){
   u32 i;
   int go = 1;
@@ -952,13 +982,7 @@ void sqlite3AutoLoadExtensions(sqlite3 *db){
 #endif
 #ifdef SQLITE_DANGER
     DangerEntry entry;
-    go = danger_extension_at(
-#if SQLITE_THREADSAFE
-        mutex,
-#else
-        0,
-#endif
-        dangerEnter, dangerLeave, &wsdAutoext.nExt, &wsdAutoext.aExt, i, &entry);
+    go = danger_extension_at(DANGER_REGISTRY, i, &entry);
     xInit = (sqlite3_loadext_entry)entry;
 #else
     sqlite3_mutex_enter(mutex);
