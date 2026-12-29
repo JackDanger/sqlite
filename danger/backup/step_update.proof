@@ -1,0 +1,28 @@
+// Helper facts for step_update.dg, written by `danger prove step_update.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof completed_backup_matches_source {
+    fact !(backup_step.at("start") || backup_step.at("lock src = source") || backup_step.at("lock dst = destination") || backup_step.at("store copied = true")) || !copied;
+    fact !backup_step.at("lock dst = destination") || backup_step.page == source;
+    fact !(backup_step.at("lock dst = destination") || backup_step.at("store copied = true") || source_write.at("load copied")) || locked(source);
+    fact !backup_step.at("store copied = true") || destination == source;
+    fact !(backup_step.done() || source_write.at("lock dst = destination")) || copied;
+    fact !(source_write.at("start") || source_write.at("lock src = source")) || source == 0;
+    fact !source_write.at("load copied") || destination == 0;
+    fact !source_write.at("load copied") || source == 1;
+    fact !(backup_step.at("lock dst = destination") && source_write.at("load copied"));
+}
+
+proof destination_page_is_valid {
+    fact !(backup_step.at("start") || backup_step.at("lock src = source") || backup_step.at("lock dst = destination") || backup_step.at("store copied = true")) || !copied;
+    fact !backup_step.at("lock dst = destination") || backup_step.page == source;
+    fact !(backup_step.at("lock dst = destination") || backup_step.at("store copied = true") || source_write.at("load copied")) || locked(source);
+    fact !backup_step.at("store copied = true") || destination == source;
+    fact !(source_write.at("start") || source_write.at("lock src = source")) || source == 0;
+    fact !source_write.at("load copied") || destination == 0;
+    fact !source_write.at("load copied") || source == 1;
+    fact !source_write.at("lock dst = destination") || copied;
+    fact !(backup_step.at("lock dst = destination") && source_write.at("load copied"));
+}

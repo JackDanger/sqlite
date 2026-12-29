@@ -9,7 +9,7 @@ directory = Path(sys.argv[1]).resolve()
 if not (directory / "llvm-release.ready").is_file():
     sys.exit("Missing Danger LLVM release build. Run bench/build-native.sh first.")
 subprocess.run(["shasum", "-a", "256", "-c", "llvm-release.ready"], cwd=directory, check=True)
-for workload, args in [('wal', []), ('shared', []), ('shared', ['attached']), ('status', []), ('opens', []), ('opens', ['mixed']), ('speedtest1', ['--testset', 'main', '--size', '25', '--big-transactions', ':memory:'])]:
+for workload, args in [('backup', []), ('wal', []), ('shared', []), ('shared', ['attached']), ('status', []), ('opens', []), ('opens', ['mixed']), ('speedtest1', ['--testset', 'main', '--size', '25', '--big-transactions', ':memory:'])]:
     samples = {'upstream': [], 'danger': []}
     for i in range(8):
         for variant in list(samples)[::1 if i % 2 == 0 else -1]:

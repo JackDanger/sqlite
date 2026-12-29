@@ -203,3 +203,18 @@ The attachment workload still regresses. Sorting the first two requests
 in a separate experiment did not resolve it and was dropped. The retained
 implementation follows SQLite attachment order and keeps the contended
 retry loop separate from recursive entry.
+
+## Online backup
+
+In 16 alternating pairs on M1 Pro, the release MIR and LLVM build with
+LTO took 48.97 ms at the median versus 49.13 ms upstream. Both builds
+passed all value checks. The difference is too small to establish a win.
+Each run starts 400 pairs of backups on a file-backed WAL database,
+copies four pages to each, alternates source and external writes, finishes
+the older backup, updates the source again, then finishes the remaining
+backup. This is deterministic interleaving on one thread.
+
+A separate B-tree experiment skipped try-lock when there was no higher
+lock or only one unlocked successor. Across 24 balanced rounds reverse
+attachments took 48.63 ms versus 48.81 ms before and 44.72 ms upstream.
+The experiment was discarded.

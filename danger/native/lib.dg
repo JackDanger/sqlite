@@ -310,3 +310,59 @@ pub unsafe extern "C" fn danger_bt_all(dbs: *const Database, count: i32, enter: 
     }
     skip
 }
+
+// The source B-tree mutex protects this pager list and pins each destination.
+#[repr(C)]
+pub struct Backup {
+    dest_db: *mut c_void,
+    name: *mut c_void,
+    dest: *mut c_void,
+    schema: u32,
+    writing: i32,
+    next_page: u32,
+    source_db: *mut c_void,
+    source: *mut c_void,
+    rc: i32,
+    remaining: u32,
+    pages: u32,
+    attached: i32,
+    next: *mut Backup,
+}
+unsafe extern "C" {
+    fn danger_backup_mutex(backup: *mut Backup) -> *mut c_void;
+    fn danger_copy_page(backup: *mut Backup, page: u32, data: *const u8) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_backup_link(mut link: *mut *mut Backup, item: *mut Backup, add: i32) {
+    if add != 0 {
+        (*item).next = *link;
+        *link = item;
+        (*item).attached = 1;
+    } else {
+        while *link != item { link = &raw mut (**link).next; }
+        *link = (*item).next;
+        (*item).attached = 0;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_backup_refresh(mut item: *mut Backup, page: u32, data: *const u8) {
+    while !item.is_null() {
+        if page == 0 {
+            // External modification invalidates every copied page.
+            (*item).next_page = 1;
+        } else {
+            let previous = (*item).rc;
+            let primary = previous & 255;
+            if (previous == 0 || primary == 5 || primary == 6) && page < (*item).next_page {
+                let mutex = danger_backup_mutex(item);
+                danger_sqlite_enter(mutex);
+                let result = danger_copy_page(item, page, data);
+                danger_sqlite_leave(mutex);
+                if result != 0 { (*item).rc = result; }
+            }
+        }
+        item = (*item).next;
+    }
+}

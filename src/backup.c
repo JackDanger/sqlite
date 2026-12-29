@@ -308,6 +308,25 @@ static int backupTruncateFile(sqlite3_file *pFile, i64 iSize){
   return rc;
 }
 
+#ifdef SQLITE_DANGER
+#include <stddef.h>
+_Static_assert(offsetof(sqlite3_backup,iNext)==32 && offsetof(sqlite3_backup,rc)==56
+    && offsetof(sqlite3_backup,isAttached)==68 && offsetof(sqlite3_backup,pNext)==72
+    && SQLITE_BUSY==5 && SQLITE_LOCKED==6, "Danger backup layout");
+extern void danger_backup_link(sqlite3_backup**,sqlite3_backup*,int);
+extern void danger_backup_refresh(sqlite3_backup*,Pgno,const u8*);
+void *danger_backup_mutex(sqlite3_backup *p){
+  assert( sqlite3_mutex_held(p->pSrc->pBt->mutex) );
+  assert( p->pDestDb );
+  return p->pDestDb->mutex;
+}
+int danger_copy_page(sqlite3_backup *p, Pgno page, const u8 *data){
+  int rc = backupOnePage(p,page,data,1);
+  assert( rc!=SQLITE_BUSY && rc!=SQLITE_LOCKED );
+  return rc;
+}
+#endif
+
 /*
 ** Register this backup object with the associated source pager for
 ** callbacks when pages are changed or the cache invalidated.
@@ -316,9 +335,13 @@ static void attachBackupObject(sqlite3_backup *p){
   sqlite3_backup **pp;
   assert( sqlite3BtreeHoldsMutex(p->pSrc) );
   pp = sqlite3PagerBackupPtr(sqlite3BtreePager(p->pSrc));
+#ifdef SQLITE_DANGER
+  danger_backup_link(pp,p,1);
+#else
   p->pNext = *pp;
   *pp = p;
   p->isAttached = 1;
+#endif
 }
 
 /*
@@ -623,11 +646,15 @@ int sqlite3_backup_finish(sqlite3_backup *p){
   if( p->isAttached ){
     pp = sqlite3PagerBackupPtr(sqlite3BtreePager(p->pSrc));
     assert( pp!=0 );
+#ifdef SQLITE_DANGER
+    danger_backup_link(pp,p,0);
+#else
     while( *pp!=p ){
       pp = &(*pp)->pNext;
       assert( pp!=0 );
     }
     *pp = p->pNext;
+#endif
   }
 
   /* If a transaction is still open on the Btree, roll it back. */
@@ -700,6 +727,10 @@ static SQLITE_NOINLINE void backupUpdate(
   const u8 *aData
 ){
   assert( p!=0 );
+#ifdef SQLITE_DANGER
+  assert( iPage>0 );
+  danger_backup_refresh(p,iPage,aData);
+#else
   do{
     assert( sqlite3_mutex_held(p->pSrc->pBt->mutex) );
     if( !isFatalError(p->rc) && iPage<p->iNext ){
@@ -718,6 +749,7 @@ static SQLITE_NOINLINE void backupUpdate(
       }
     }
   }while( (p = p->pNext)!=0 );
+#endif
 }
 void sqlite3BackupUpdate(sqlite3_backup *pBackup, Pgno iPage, const u8 *aData){
   if( pBackup ) backupUpdate(pBackup, iPage, aData);
@@ -735,11 +767,15 @@ void sqlite3BackupUpdate(sqlite3_backup *pBackup, Pgno iPage, const u8 *aData){
 ** called.
 */
 void sqlite3BackupRestart(sqlite3_backup *pBackup){
+#ifdef SQLITE_DANGER
+  danger_backup_refresh(pBackup,0,0);
+#else
   sqlite3_backup *p;                   /* Iterator variable */
   for(p=pBackup; p; p=p->pNext){
     assert( sqlite3_mutex_held(p->pSrc->pBt->mutex) );
     p->iNext = 1;
   }
+#endif
 }
 
 #ifndef SQLITE_OMIT_VACUUM
