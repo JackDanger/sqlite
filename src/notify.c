@@ -80,7 +80,23 @@ static void checkListProperties(sqlite3 *db){
 ** Remove connection db from the blocked connections list. If connection
 ** db is not currently a part of the list, this function is a no-op.
 */
+#ifdef SQLITE_DANGER
+#include <stddef.h>
+#define WAIT_OFFSET offsetof(sqlite3,pBlockingConnection)
+_Static_assert(offsetof(sqlite3,pUnlockConnection)==WAIT_OFFSET+8
+            && offsetof(sqlite3,pUnlockArg)==WAIT_OFFSET+16
+            && offsetof(sqlite3,xUnlockNotify)==WAIT_OFFSET+24
+            && offsetof(sqlite3,pNextBlocked)==WAIT_OFFSET+32,
+            "Danger requires contiguous arm64 wait fields");
+extern void danger_wait_list(sqlite3**, sqlite3*, unsigned, int);
+extern int danger_wait_cycle(sqlite3*, unsigned);
+extern sqlite3 **danger_wait_finish(sqlite3**, unsigned);
+#endif
 static void removeFromBlockedList(sqlite3 *db){
+#ifdef SQLITE_DANGER
+  assertMutexHeld();
+  danger_wait_list(&sqlite3BlockedList,db,WAIT_OFFSET,0);
+#else
   sqlite3 **pp;
   assertMutexHeld();
   for(pp=&sqlite3BlockedList; *pp; pp = &(*pp)->pNextBlocked){
@@ -89,6 +105,7 @@ static void removeFromBlockedList(sqlite3 *db){
       break;
     }
   }
+#endif
 }
 
 /*
@@ -96,6 +113,10 @@ static void removeFromBlockedList(sqlite3 *db){
 ** that it is not already a part of the list.
 */
 static void addToBlockedList(sqlite3 *db){
+#ifdef SQLITE_DANGER
+  assertMutexHeld();
+  danger_wait_list(&sqlite3BlockedList,db,WAIT_OFFSET,1);
+#else
   sqlite3 **pp;
   assertMutexHeld();
   for(
@@ -105,6 +126,7 @@ static void addToBlockedList(sqlite3 *db){
   );
   db->pNextBlocked = *pp;
   *pp = db;
+#endif
 }
 
 /*
@@ -171,10 +193,14 @@ int sqlite3_unlock_notify(
     */
     xNotify(&pArg, 1);
   }else{
+#ifdef SQLITE_DANGER
+    if( danger_wait_cycle(db,WAIT_OFFSET) ){
+#else
     sqlite3 *p;
 
     for(p=db->pBlockingConnection; p && p!=db; p=p->pUnlockConnection){}
     if( p ){
+#endif
       rc = SQLITE_LOCKED;              /* Deadlock detected. */
     }else{
       db->pUnlockConnection = db->pBlockingConnection;
@@ -305,6 +331,9 @@ void sqlite3ConnectionUnlocked(sqlite3 *db){
     }
 
     /* Step 3. */
+#ifdef SQLITE_DANGER
+    pp = danger_wait_finish(pp,WAIT_OFFSET);
+#else
     if( p->pBlockingConnection==0 && p->pUnlockConnection==0 ){
       /* Remove connection p from the blocked connections list. */
       *pp = p->pNextBlocked;
@@ -312,6 +341,7 @@ void sqlite3ConnectionUnlocked(sqlite3 *db){
     }else{
       pp = &p->pNextBlocked;
     }
+#endif
   }
 
   if( nArg!=0 ){

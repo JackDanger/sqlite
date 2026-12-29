@@ -1,0 +1,73 @@
+// Helper facts for unlock_notify.dg, written by `danger prove unlock_notify.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof wait_graph_is_acyclic {
+}
+
+proof cycle_check_waits_for_registrations {
+    fact !(RegisterCycle.at("store cycle_rejected = true") || RegisterCycle.at("lock graph = state") || RegisterCycle.at("let ready = load registered1 until | v | v")) || registered0;
+    fact !(RegisterCycle.at("store cycle_rejected = true") || RegisterCycle.at("lock graph = state")) || registered1;
+    fact !Waiter[0].at("store registered0 = true") || state.waiter_registered[0];
+    fact !(Waiter[1].at("store registered0 = true") || Waiter[0].at("store registered1 = true"));
+    fact !Waiter[0].at("store registered0 = true") || state.waiting[1];
+    fact !Waiter[0].at("lock graph = state") || Waiter[0].id == 1;
+    fact !Waiter[1].at("store registered1 = true") || state.waiter_registered[1];
+    fact !Waiter[1].at("store registered1 = true") || state.waiting[2];
+    fact !Waiter[1].at("lock graph = state") || Waiter[1].id >= 1;
+    fact Waiter[1].id != 1;
+}
+
+proof owner_waits_for_cycle_check {
+    fact !(Owner.at("store owner_released = true") || Owner.at("store callback_delivered = true") || Owner.at("lock graph = state")) || cycle_rejected;
+    fact !(Waiter[1].at("store registered0 = true") || Waiter[0].at("store registered1 = true"));
+}
+
+proof waiter_one_edge_is_registered {
+    fact !(RegisterCycle.at("store cycle_rejected = true") || RegisterCycle.at("lock graph = state") || RegisterCycle.at("let ready = load registered1 until | v | v")) || registered0;
+    fact !Waiter[0].at("store registered0 = true") || state.waiter_registered[0];
+    fact !(Waiter[1].at("store registered0 = true") || Waiter[0].at("store registered1 = true"));
+    fact !Waiter[0].at("store registered0 = true") || state.waiting[1];
+    fact !Waiter[0].at("lock graph = state") || Waiter[0].id == 1;
+}
+
+proof waiter_two_edge_is_registered {
+    fact !(RegisterCycle.at("store cycle_rejected = true") || RegisterCycle.at("lock graph = state")) || registered1;
+    fact !(Waiter[1].at("store registered0 = true") || Waiter[0].at("store registered1 = true"));
+    fact !Waiter[1].at("store registered1 = true") || state.waiter_registered[1];
+    fact !Waiter[1].at("store registered1 = true") || state.waiting[2];
+    fact !Waiter[1].at("lock graph = state") || Waiter[1].id >= 1;
+    fact Waiter[1].id != 1;
+}
+
+proof rejected_cycle_has_no_edge {
+    fact !(Waiter[1].at("store registered0 = true") || Waiter[0].at("store registered1 = true") || state.waiting[0]);
+    fact !Waiter[0].at("lock graph = state") || Waiter[0].id == 1;
+    fact !Waiter[1].at("lock graph = state") || Waiter[1].id >= 1;
+}
+
+proof callback_is_batched_once {
+    fact !(Waiter[1].at("store registered0 = true") || Waiter[0].at("store registered1 = true"));
+    fact !(Owner.at("lock graph = state") || Owner.at("let checked = load cycle_rejected until | v | v") || Owner.at("start")) || state.callback_batches == 0;
+}
+
+proof callback_delivers_both_waiters {
+    fact !(Waiter[1].at("store registered0 = true") || Waiter[0].at("store registered1 = true"));
+    fact !(Owner.at("lock graph = state") || Owner.at("let checked = load cycle_rejected until | v | v") || Owner.at("start")) || state.callback_batches == 0;
+    fact !Owner.at("store callback_delivered = true") || state.callback_args >= 1;
+    fact state.callback_args <= 2;
+    fact !Owner.at("store callback_delivered = true") || state.callback_batches >= 1;
+    fact state.callback_args != 1;
+}
+
+proof owner_releases_after_callback {
+    fact !(Waiter[1].at("store registered0 = true") || Waiter[0].at("store registered1 = true"));
+    fact !Owner.at("store owner_released = true") || callback_delivered;
+}
+
+proof completed_waiters_were_notified {
+}
+
+proof completed_owner_is_recorded {
+}

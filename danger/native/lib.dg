@@ -409,3 +409,64 @@ pub unsafe extern "C" fn danger_unhash(page: *mut PageHeader, mut link: *mut *mu
     *link = (*page).hash_next;
     *count -= 1;
 }
+
+// The main mutex protects these five contiguous fields. SQLite supplies
+// the offset because preceding sqlite3 fields vary with compile options.
+#[repr(C)]
+pub struct WaitEdges {
+    blocker: *mut c_void,
+    watching: *mut c_void,
+    arg: *mut c_void,
+    callback: *mut c_void,
+    next: *mut c_void,
+}
+unsafe fn edges(db: *mut c_void, offset: u32) -> *mut WaitEdges {
+    (db as *mut u8).add(offset as usize).cast()
+}
+
+// Group registrations with the same callback to preserve batch delivery.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_wait_list(
+    mut link: *mut *mut c_void, db: *mut c_void, offset: u32, add: i32,
+) {
+    let current = edges(db, offset);
+    while !(*link).is_null() {
+        let node = edges(*link, offset);
+        if add != 0 {
+            if (*node).callback == (*current).callback { break; }
+        } else if *link == db {
+            *link = (*node).next;
+            return;
+        }
+        link = &raw mut (*node).next;
+    }
+    if add != 0 {
+        (*current).next = *link;
+        *link = db;
+    }
+}
+
+// Follow registered waits only. The last transient blocker can change
+// independently of a previously registered callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_wait_cycle(db: *mut c_void, offset: u32) -> i32 {
+    let mut node = (*edges(db, offset)).blocker;
+    while !node.is_null() {
+        if node == db { return 1; }
+        node = (*edges(node, offset)).watching;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_wait_finish(
+    link: *mut *mut c_void, offset: u32,
+) -> *mut *mut c_void {
+    let node = edges(*link, offset);
+    if (*node).blocker.is_null() && (*node).watching.is_null() {
+        *link = (*node).next;
+        (*node).next = std::ptr::null_mut();
+        return link;
+    }
+    &raw mut (*node).next
+}

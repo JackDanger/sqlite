@@ -15,7 +15,7 @@ for c in core os access heap global alloc std; do
 done
 # --lib roots zero-argument functions. Reference each export for reachability.
 cp danger/native/lib.dg "$out/registry.rs"
-echo 'pub fn exports() -> usize { danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
+echo 'pub fn exports() -> usize { danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
 "$t/bin/rattle" mir --crate-name registry --no-debug-assertions registry --library-crates core,os,access,heap,global,alloc,std "${args[@]}" --output "$out/registry.rtm" "$out/registry.rs"
 "$emit" emit --hosted --lib --crate registry --target aarch64 --output "$out/registry.ll" "${mir[@]}" "$out/registry.rtm"
 # Publish only scalar/pointer C signatures. Keep all implementation helpers internal.
@@ -24,6 +24,8 @@ import os, pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
 for name, result, params in [
+    ('wait_list','void',['ptr','ptr','i32','i32']), ('wait_cycle','i32',['ptr','i32']),
+    ('wait_finish','ptr',['ptr','i32']),
     ('pin','void',['ptr']*2), ('unpin','void',['ptr']*3), ('unhash','void',['ptr']*3),
     ('backup_link','void',['ptr','ptr','i32']), ('backup_refresh','void',['ptr','i32','ptr']),
     ('bt_all','i32',['ptr','i32','i32']), ('bt_enter','void',['ptr']), ('bt_leave','void',['ptr']),

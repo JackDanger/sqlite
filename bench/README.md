@@ -232,3 +232,17 @@ On M1 Pro the first 12 alternating pairs took 93.01 ms upstream and
 92.97 and 93.81 ms respectively. Danger won 17 of those 32 pairs, so
 the initial 5.3% slowdown was not stable. Both builds passed every scan.
 The timings include creating the temporary database and closing it.
+
+## Unlock notifications
+
+Both native benchmark builds now enable SQLITE_ENABLE_UNLOCK_NOTIFY.
+The notify driver creates a circular wait and checks SQLITE_LOCKED.
+It then runs 1,000 rounds of 20 blocked readers, cancels one registration
+and checks that the other 19 receive exactly one notification each in
+a single batch. The workload uses deterministically interleaved connections.
+
+On M1 Pro with release MIR and LLVM LTO, 24 alternating pairs gave medians
+of 25.29 ms upstream and 25.47 ms with Danger. Danger won 7 pairs. A
+36-round comparison balancing three execution orders and their reverses
+gave 25.43 ms upstream, 25.82 ms with Danger and 25.86 ms when forcing
+inlining of the wait-list functions. Forced inlining was discarded.

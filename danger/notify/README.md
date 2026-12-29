@@ -22,3 +22,17 @@ connection close, cancellation/override, and actual C callback execution. It
 does not replace `notify.c`.
 
 Upstream SQLite revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
+
+## Native wait list
+
+With SQLITE_ENABLE_UNLOCK_NOTIFY and SQLITE_DANGER, the native module
+inserts connections next to matching callbacks, removes registrations,
+traverses registered waits to reject cycles and unlinks completed entries.
+SQLite supplies the field offset and checks the layout at compile time.
+The main mutex, callback dispatch, dynamic batch allocation and fallback
+on allocation failure remain in C.
+
+Z3 5.5.0 settled the model's claims. The model covers two waiters and
+one blocker. It does not establish arbitrary list or pointer safety.
+The native workload uses a real wait cycle and checks callback delivery
+with a batch larger than SQLite's 16-entry stack buffer.
