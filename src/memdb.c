@@ -212,6 +212,7 @@ _Static_assert(SQLITE_LOCK_NONE==0 && SQLITE_LOCK_SHARED==1
     && SQLITE_LOCK_EXCLUSIVE==4 && SQLITE_READONLY==8 && SQLITE_BUSY==5,
     "Danger memdb lock constants");
 extern int danger_mem_lock(int*, int*, int*, int, int);
+extern void danger_mem_unlock(int*, int*, int*, int);
 extern int danger_mem_unlink(MemStore**, int*, int, int);
 #endif
 static int memdbClose(sqlite3_file *pFile){
@@ -450,7 +451,7 @@ static int memdbUnlock(sqlite3_file *pFile, int eLock){
 
   assert( eLock==SQLITE_LOCK_SHARED || eLock==SQLITE_LOCK_NONE );
 #ifdef SQLITE_DANGER
-  (void)danger_mem_lock(&pThis->eLock,&p->nRdLock,&p->nWrLock,eLock,0);
+  danger_mem_unlock(&pThis->eLock,&p->nRdLock,&p->nWrLock,eLock);
 #else
   if( eLock==SQLITE_LOCK_SHARED ){
     if( ALWAYS(pThis->eLock>SQLITE_LOCK_SHARED) ){

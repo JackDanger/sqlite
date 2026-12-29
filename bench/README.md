@@ -311,20 +311,31 @@ verification across dense bitmap, hash, and multi-level sub-tree sizes
 medians were 18.65 ms upstream and 18.56 ms with Danger (Danger won
 8/16 pairs).
 
-## Varints, hash table, interrupt, WAL protocol, POSIX locks, and B-tree fast path
+## Hyper-optimized `mir-llvm` release LTO comparison vs stock SQLite
 
-After porting varints (`src/util.c`), the generic string hash table (`src/hash.c`),
-interrupt/statement activity counts (`src/main.c`, `src/vdbeapi.c`, `src/vdbeaux.c`,
-`src/tokenize.c`), WAL read-mark/checkpoint/snapshot logic (`src/wal.c`), and
-POSIX file locks/deferred close (`src/os_unix.c`), and splitting `lock_contended`
-out of `danger_bt_all` so uncontended try-locks inline inside `btreeEnterAll`,
-the full 16-workload `compare-native.py` LTO suite on M1 Pro gave:
+After upgrading `mir-llvm` in `/Users/jackdanger/www/danger` to natively emit
+host `--target-triple`, `--target-datalayout`, `--target-cpu`, `--target-feature`,
+Darwin stack probes (`__chkstk_darwin`), `inbounds` GEPs, `nsw`/`nuw` on
+`Mode::Strict` arithmetic, and `noalias`/`dereferenceable`/`nonnull`/`noundef`/`align`
+on `%result` and `Pass::Pointer` parameters — plus fixing the `_sqlite3VdbeExec`
+register-spill cascade (`SQLITE_NOINLINE` on `sqlite3VdbeEnter`, `vdbeIncrMergerNew`,
+`vdbePmaReaderIncrInit`), splitting `danger_mem_lock`/`danger_mem_unlock`,
+inlining `danger_heap_alarm`, and adding a 256-byte lowercase table in
+`danger_hash_*` — `_sqlite3VdbeExec` is smaller with fewer stack spills than
+upstream (`10,347` insns / `509` sp loads vs `10,561` / `515` upstream).
 
-- `speedtest1 main` (`:memory:`): 0.4096 s Danger vs 0.4134 s upstream (-0.92%)
-- `speedtest1 main` (file-backed, 8 pairs): 0.494 s SQL median on both (4/8 wins)
-- `notify`: 0.0257 s Danger vs 0.0260 s upstream (-1.15%)
-- `shared` / `shared attached`: 0.0851 s vs 0.0849 s; 0.0460 s vs 0.0455 s (down from +8.1% before host M1 LTO target matching)
-- `heap`: 0.0343 s Danger vs 0.0335 s upstream (+2.4%; 16-pair isolated run 34.46 ms vs 34.65 ms, -0.54%)
-- `backup`: 0.0522 s vs 0.0515 s (12-pair isolated run 50.36 ms vs 50.97 ms, -1.20%)
-- `wal`: 0.0830 s vs 0.0806 s (12-pair isolated run 80.49 ms vs 80.77 ms, -0.36%)
-- `speedtest1 cte` (file-backed, 8 pairs): 0.260 s SQL median Danger vs 0.253 s upstream (+2.8%)
+Paired alternating medians on Apple M1 Pro (release MIR + LLVM LTO):
+
+| Workload | Stock SQLite | Danger SQLite | Delta |
+|---|---:|---:|---:|
+| `speedtest1 main` (file-backed, 12 pairs, SQL) | 0.442 s | 0.441 s | -0.23% (8/12 wins) |
+| `speedtest1 main` (`:memory:`, 8 pairs) | 0.3720 s | 0.3717 s | -0.08% |
+| `speedtest1 cte` (file-backed, 12 pairs, SQL) | 0.240 s | 0.241 s | +0.42% |
+| `sort` (4 workers) | 0.0585 s | 0.0572 s | -2.22% |
+| `wal` (file-backed, 2 writers + snapshot) | 0.0702 s | 0.0688 s | -1.99% |
+| `backup` (400 pairs, WAL) | 0.0470 s | 0.0465 s | -1.06% |
+| `bitvec` (builtin test 100..500k bits) | 0.0166 s | 0.0165 s | -0.60% |
+| `memdb` (1,000 busy retries + 4,000 opens) | 0.0939 s | 0.0945 s | +0.64% |
+| `notify` (1,000 rounds × 20 waiters) | 0.0235 s | 0.0237 s | +0.85% |
+| `shared attached` (20,000 opposite joins) | 0.0476 s | 0.0481 s | +1.05% |
+| `heap` (4 threads × 20,000 alloc/grow/free) | 0.0326 s | 0.0332 s | +1.84% |

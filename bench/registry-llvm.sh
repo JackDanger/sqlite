@@ -15,31 +15,32 @@ for c in core os access heap global alloc std; do
 done
 # --lib roots zero-argument functions. Reference each export for reachability.
 cp danger/native/lib.dg "$out/registry.rs"
-echo 'pub fn exports() -> usize { danger_posix_lock as usize ^ danger_posix_unlock as usize ^ danger_posix_close as usize ^ danger_wal_select_read_mark as usize ^ danger_wal_ckpt_bound as usize ^ danger_wal_ckpt_restart as usize ^ danger_wal_snapshot_check as usize ^ danger_interrupt_set as usize ^ danger_interrupt_get as usize ^ danger_interrupt_reset_if_idle as usize ^ danger_vdbe_begin as usize ^ danger_vdbe_end as usize ^ danger_hash_init as usize ^ danger_hash_clear as usize ^ danger_hash_find as usize ^ danger_hash_insert as usize ^ danger_put_varint as usize ^ danger_get_varint as usize ^ danger_varint_value as usize ^ danger_get_varint32 as usize ^ danger_varint_len as usize ^ danger_bitvec_test as usize ^ danger_bitvec_set as usize ^ danger_bitvec_clear as usize ^ danger_bitvec_destroy as usize ^ danger_randomness as usize ^ danger_heap_alarm as usize ^ danger_mem_lock as usize ^ danger_mem_unlink as usize ^ danger_merge_swap as usize ^ danger_start_worker as usize ^ danger_join_worker as usize ^ danger_join_all as usize ^ danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
+echo 'pub fn exports() -> usize { danger_posix_lock as usize ^ danger_posix_unlock as usize ^ danger_posix_close as usize ^ danger_wal_select_read_mark as usize ^ danger_wal_ckpt_bound as usize ^ danger_wal_ckpt_restart as usize ^ danger_wal_snapshot_check as usize ^ danger_interrupt_set as usize ^ danger_interrupt_get as usize ^ danger_interrupt_reset_if_idle as usize ^ danger_vdbe_begin as usize ^ danger_vdbe_end as usize ^ danger_hash_init as usize ^ danger_hash_clear as usize ^ danger_hash_find as usize ^ danger_hash_insert as usize ^ danger_put_varint as usize ^ danger_get_varint as usize ^ danger_varint_value as usize ^ danger_get_varint32 as usize ^ danger_varint_len as usize ^ danger_bitvec_test as usize ^ danger_bitvec_set as usize ^ danger_bitvec_clear as usize ^ danger_bitvec_destroy as usize ^ danger_randomness as usize ^ danger_heap_alarm as usize ^ danger_mem_lock as usize ^ danger_mem_unlock as usize ^ danger_mem_unlink as usize ^ danger_merge_swap as usize ^ danger_start_worker as usize ^ danger_join_worker as usize ^ danger_join_all as usize ^ danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
 "$t/bin/rattle" mir --crate-name registry --no-debug-assertions registry --library-crates core,os,access,heap,global,alloc,std "${args[@]}" --output "$out/registry.rtm" "$out/registry.rs"
-"$emit" emit --hosted --lib --crate registry --target aarch64 --output "$out/registry.ll" "${mir[@]}" "$out/registry.rtm"
-# Publish only scalar/pointer C signatures. Keep all implementation helpers internal.
-python3 - "$out/registry.ll" <<'PY'
-import os, pathlib, re, subprocess, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text()
-# Match host clang's target triple, datalayout, and CPU/features so LTO can
-# inline freely across the C/Danger boundary and emit native arm64 instructions.
+# Probe host clang for native target triple, datalayout, CPU, and features so
+# mir-llvm emits native Mach-O IR directly for two-way LTO inlining.
+read -r host_dl host_tr host_cpu host_feat < <(python3 - <<'PY'
+import re, subprocess
 probe = subprocess.check_output(
     ['clang', '-x', 'c', '-O2', '-S', '-emit-llvm', '-', '-o', '-'],
     input='void f(void){}\n', text=True
 )
-for pat in (r'^target datalayout = .*$', r'^target triple = .*$'):
-    m = re.search(pat, probe, re.M)
-    if m:
-        s = re.sub(pat, m.group(0), s, count=1, flags=re.M)
-cpu = re.search(r'"target-cpu"="[^"]*"', probe)
-feat = re.search(r'"target-features"="[^"]*"', probe)
-if cpu and feat:
-    s = s.replace(
-        'attributes #0 = { nounwind "probe-stack"="inline-asm" }',
-        f'attributes #0 = {{ nounwind "frame-pointer"="non-leaf" "probe-stack"="__chkstk_darwin" {cpu.group(0)} {feat.group(0)} }}'
-    )
+dl = re.search(r'^target datalayout = "([^"]*)"$', probe, re.M).group(1)
+tr = re.search(r'^target triple = "([^"]*)"$', probe, re.M).group(1)
+cpu = re.search(r'"target-cpu"="([^"]*)"', probe).group(1)
+feat = re.search(r'"target-features"="([^"]*)"', probe).group(1)
+print(dl, tr, cpu, feat)
+PY
+)
+"$emit" emit --hosted --lib --crate registry --target aarch64 \
+  --target-datalayout "$host_dl" --target-triple "$host_tr" \
+  --target-cpu "$host_cpu" --target-feature "$host_feat" \
+  --output "$out/registry.ll" "${mir[@]}" "$out/registry.rtm"
+# Publish only scalar/pointer C signatures. Keep all implementation helpers internal.
+python3 - "$out/registry.ll" <<'PY'
+import os, pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
 for name, result, params in [
     ('posix_lock','i32',['ptr']*3+['i32']),
     ('posix_unlock','i32',['ptr']*3+['i32']*2),
@@ -60,7 +61,8 @@ for name, result, params in [
     ('bitvec_clear','void',['ptr','i32']), ('bitvec_destroy','void',['ptr']),
     ('randomness','void',['ptr','ptr','i32','ptr']),
     ('heap_alarm','i32',['ptr','ptr','i32','i32']),
-    ('mem_lock','i32',['ptr']*3+['i32','i32']), ('mem_unlink','i32',['ptr','ptr','i32','i32']),
+    ('mem_lock','i32',['ptr']*3+['i32','i32']), ('mem_unlock','void',['ptr']*3+['i32']),
+    ('mem_unlink','i32',['ptr','ptr','i32','i32']),
     ('merge_swap','i32',['ptr','ptr','i64','ptr']),
     ('start_worker','void',['ptr']*4+['i32']), ('join_worker','i32',['ptr','i32','ptr','ptr']),
     ('join_all','i32',['ptr','i32','i32']),
@@ -79,14 +81,15 @@ for name, result, params in [
     ('register','i32',['ptr']*4), ('cancel','i32',['ptr']*4),
     ('reset','void',['ptr']*3), ('extension_at','i32',['ptr']*3+['i32','ptr'])]:
     sig = ', '.join(f'{ty} %arg{i}' for i,ty in enumerate(params))
-    symbol = rf'@"registry::danger_{name}#\d+"'
+    symbol = rf'@"registry::danger_{name}#[0-9a-f]+"'
     pattern = rf'define internal {result} {symbol}\({sig}\)'
     if len(re.findall(pattern,s)) != 1:
         sys.exit(f'Unexpected ABI for {name}')
     s = re.sub(pattern, f'define {result} @danger_{name}({sig})',s)
     s = re.sub(symbol, '@danger_'+name,s)
 if os.getenv('SQLITE_DANGER_LTO') == '1':
-    s = re.sub(r'^(define .*@danger_(?:status_|bt_|pin|unpin|unhash|varint_len|interrupt_|vdbe_).*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
+    # Only force-inline tiny leaf helpers so LTO does not cascade-inline into sqlite3VdbeExec.
+    s = re.sub(r'^(define .*@danger_(?:status_up|status_down|status_peak|bt_|pin|unpin|varint_len|interrupt_|vdbe_|heap_alarm|mem_lock|mem_unlock)\(.*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
 p.write_text(s)
 PY
 flags=()

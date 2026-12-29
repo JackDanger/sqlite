@@ -2222,7 +2222,11 @@ static int vdbeIncrSwap(IncrMerger *pIncr){
 ** If an OOM condition is encountered, return NULL. In this case free the
 ** pMerger argument before returning.
 */
+#ifdef SQLITE_DANGER
+static SQLITE_NOINLINE int vdbeIncrMergerNew(
+#else
 static int vdbeIncrMergerNew(
+#endif
   SortSubtask *pTask,     /* The thread that will be using the new IncrMerger */
   MergeEngine *pMerger,   /* The MergeEngine that the IncrMerger will control */
   IncrMerger **ppOut      /* Write the new IncrMerger here */
@@ -2506,7 +2510,11 @@ static void *vdbePmaReaderBgIncrInit(void *pCtx){
 ** Or, if the IncrMerger is single threaded, the same function is called
 ** using the current thread.
 */
+#ifdef SQLITE_DANGER
+static SQLITE_NOINLINE int vdbePmaReaderIncrInit(PmaReader *pReadr, int eMode){
+#else
 static int vdbePmaReaderIncrInit(PmaReader *pReadr, int eMode){
+#endif
   IncrMerger *pIncr = pReadr->pIncr;   /* Incremental merger */
   int rc = SQLITE_OK;                  /* Return code */
   if( pIncr ){

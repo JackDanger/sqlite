@@ -2122,6 +2122,9 @@ void sqlite3VdbeUsesBtree(Vdbe *p, int i){
 ** this routine is N*N.  But as N is rarely more than 1, this should not
 ** be a problem.
 */
+#ifdef SQLITE_DANGER
+SQLITE_NOINLINE
+#endif
 void sqlite3VdbeEnter(Vdbe *p){
   int i;
   sqlite3 *db;
