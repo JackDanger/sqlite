@@ -17,6 +17,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Multi-B-tree lock ordering in a multi-database connection | `src/btmutex.c:sqlite3BtreeEnterAll` | [`mutex/btree_order.dg`](mutex/btree_order.dg) | check/test/audit strong, 4/4 mutations closed |
 | Global initialization/shutdown and recursive master mutex lifecycle | `src/main.c:sqlite3_initialize`, `src/main.c:sqlite3_shutdown`, `src/mutex*.c` | [`mutex/global.dg`](mutex/global.dg) | check passes; 6 expectations pass; audit strong, 24/24 mutations closed |
 | Connection API call serialization and close coordination | `src/main.c:sqlite3SafetyCheckOk`, `src/mutex.c`, `src/sqliteInt.h:sqlite3_mutex` | [`connection/api_mutex.dg`](connection/api_mutex.dg) | check passes; 6 expectations pass; audit strong, 47/47 mutations closed |
+| Heap alarm unlock and hard-limit recheck | `src/malloc.c:sqlite3MallocAlarm`, `mallocWithAlarm` | [`allocator/hard_limit_alarm.dg`](allocator/hard_limit_alarm.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed; proof settles all claims |
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
 | Worker-thread create/join ownership, result publication, and synchronous fallback | `src/threads.c:sqlite3ThreadCreate/Join`, `src/vdbesort.c:vdbeSorterJoinAll` | [`threadpool/create_join.dg`](threadpool/create_join.dg) | check passes; 8 expectations pass; audit strong, 41/41 mutations closed |
 | Incremental sorter double-buffer handoff and worker refill publication | `src/vdbesort.c:vdbeSorterRewind`, `vdbeSorterNext` | [`sorter/incr_double_buffer.dg`](sorter/incr_double_buffer.dg) | check passes; 8 expectations pass; audit strong, 29/29 mutations closed |
@@ -28,6 +29,14 @@ C implementations, and the SQL engine does not yet run in Danger.
 Run every checked model together with `danger/verify-models.sh`. Set
 `DANGER=/path/to/current/danger` when the `danger` on `PATH` is older than
 the current language features.
+
+## Possible SQLite bugs
+
+No concurrency bug in unmodified SQLite source has been identified in this
+pass. The failing `expect` cases so far are deliberate model mutations used to
+check that claims catch broken locking or publication. A source-grounded trace
+that exposes a behavior in SQLite itself will be recorded here with its source
+location and reproduction before it is called a possible SQLite bug.
 
 A literal scan for mutex, B-tree, pager, WAL, VFS-lock, pthread, and atomic
 operation names found candidates in 86 files across `src/` and `ext/`. The
