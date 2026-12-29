@@ -1,0 +1,69 @@
+// Reduced from src/status.c:sqlite3StatusUp(), sqlite3StatusDown(), and
+// sqlite3_status64(). Status values and high-water marks use one of the
+// allocator or pcache mutexes selected by statMutex[op].
+
+variant skip_highwater_update;
+variant reset_highwater_to_zero;
+
+struct Status {
+    current: u64,
+    highwater: u64,
+    alloc_a: bool,
+    alloc_b: bool,
+    reset_done: bool,
+    reset_current: u64,
+    returned_highwater: u64,
+}
+
+shared status: Mutex<Status> = Status {
+    current: 0,
+    highwater: 0,
+    alloc_a: false,
+    alloc_b: false,
+    reset_done: false,
+    reset_current: 0,
+    returned_highwater: 0,
+};
+
+proc allocate_a {
+    lock s = status {
+        s.current += 1;
+        s.alloc_a = true;
+        if !skip_highwater_update && s.current > s.highwater {
+            s.highwater = s.current;
+        }
+    }
+}
+
+proc allocate_b {
+    lock s = status {
+        s.current += 1;
+        s.alloc_b = true;
+        if !skip_highwater_update && s.current > s.highwater {
+            s.highwater = s.current;
+        }
+    }
+}
+
+proc query_and_reset {
+    lock s = status {
+        s.returned_highwater = s.highwater;
+        s.reset_current = s.current;
+        if reset_highwater_to_zero {
+            s.highwater = 0;
+        } else {
+            s.highwater = s.current;
+        }
+        s.reset_done = true;
+    }
+}
+
+invariant current_matches_completed_allocations: status.current == (if status.alloc_a { 1 } else { 0 }) + (if status.alloc_b { 1 } else { 0 });
+invariant highwater_never_below_current: status.highwater >= status.current;
+invariant reset_sets_highwater_to_current: !status.reset_done || status.highwater >= status.reset_current;
+invariant reset_returns_pre_reset_highwater: !status.reset_done || status.returned_highwater >= status.reset_current;
+invariant both_allocations_are_accounted: !(allocate_a[0].done() && allocate_b[0].done()) || status.current == 2;
+
+expect [] => pass;
+expect [skip_highwater_update] => violates highwater_never_below_current;
+expect [reset_highwater_to_zero] => violates highwater_never_below_current;
