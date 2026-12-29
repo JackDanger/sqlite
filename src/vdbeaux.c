@@ -5067,10 +5067,36 @@ int sqlite3VdbeRecordCompare(
 ** To avoid concerns about buffer overreads, this routine is only used
 ** on schemas where the maximum valid header size is 63 bytes or less.
 */
+#ifdef SQLITE_DANGER
+extern int danger_record_cmp_int(
+  int, const void*, void*, i64, int, int, int, int, u8*
+);
+extern int danger_record_cmp_str(
+  int, const void*, void*, const char*, int, int, int, int, int, u8*, u8*
+);
+int danger_vdbe_cmp_fallback(int nKey1, const void *pKey1, void *pPKey2, int skip){
+  return skip
+    ? sqlite3VdbeRecordCompareWithSkip(nKey1, pKey1, (UnpackedRecord*)pPKey2, 1)
+    : sqlite3VdbeRecordCompare(nKey1, pKey1, (UnpackedRecord*)pPKey2);
+}
+#endif
+
 static int vdbeRecordCompareInt(
   int nKey1, const void *pKey1, /* Left key */
   UnpackedRecord *pPKey2        /* Right key */
 ){
+#ifdef SQLITE_DANGER
+  int res;
+  vdbeAssertFieldCountWithinLimits(nKey1, pKey1, pPKey2->pKeyInfo);
+  assert( (*(u8*)pKey1)<=0x3F || CORRUPT_DB );
+  assert( pPKey2->u.i == pPKey2->aMem[0].u.i );
+  res = danger_record_cmp_int(
+    nKey1, pKey1, pPKey2, pPKey2->u.i,
+    pPKey2->r1, pPKey2->r2, pPKey2->default_rc, pPKey2->nField, &pPKey2->eqSeen
+  );
+  assert( vdbeRecordCompareDebug(nKey1, pKey1, pPKey2, res) );
+  return res;
+#else
   const u8 *aKey = &((const u8*)pKey1)[*(const u8*)pKey1 & 0x3F];
   int serial_type = ((const u8*)pKey1)[1];
   int res;
@@ -5131,6 +5157,7 @@ static int vdbeRecordCompareInt(
 
   assert( vdbeRecordCompareDebug(nKey1, pKey1, pPKey2, res) );
   return res;
+#endif
 }
 
 /*
@@ -5143,6 +5170,23 @@ static int vdbeRecordCompareString(
   int nKey1, const void *pKey1, /* Left key */
   UnpackedRecord *pPKey2        /* Right key */
 ){
+#ifdef SQLITE_DANGER
+  int res;
+  assert( pPKey2->aMem[0].flags & MEM_Str );
+  assert( pPKey2->aMem[0].n == pPKey2->n );
+  assert( pPKey2->aMem[0].z == pPKey2->u.z );
+  vdbeAssertFieldCountWithinLimits(nKey1, pKey1, pPKey2->pKeyInfo);
+  res = danger_record_cmp_str(
+    nKey1, pKey1, pPKey2, pPKey2->u.z, pPKey2->n,
+    pPKey2->r1, pPKey2->r2, pPKey2->default_rc, pPKey2->nField,
+    &pPKey2->eqSeen, &pPKey2->errCode
+  );
+  assert( vdbeRecordCompareDebug(nKey1, pKey1, pPKey2, res)
+       || CORRUPT_DB
+       || pPKey2->pKeyInfo->db->mallocFailed
+  );
+  return res;
+#else
   const u8 *aKey1 = (const u8*)pKey1;
   int serial_type;
   int res;
@@ -5206,6 +5250,7 @@ static int vdbeRecordCompareString(
        || pPKey2->pKeyInfo->db->mallocFailed
   );
   return res;
+#endif
 }
 
 /*

@@ -1059,23 +1059,30 @@ int sqlite3_db_config(sqlite3 *db, int op, ...){
 ** This is the default collating function named "BINARY" which is always
 ** available.
 */
+#ifdef SQLITE_DANGER
+extern int danger_binary_cmp(int, const void*, int, const void*);
+#endif
 int sqlite3BinaryCompare(
   void *NotUsed,
   int nKey1, const void *pKey1,
   int nKey2, const void *pKey2
 ){
-  int rc, n;
   UNUSED_PARAMETER(NotUsed);
+  assert( pKey1 && pKey2 );
+#ifdef SQLITE_DANGER
+  return danger_binary_cmp(nKey1, pKey1, nKey2, pKey2);
+#else
+  int rc, n;
   n = nKey1<nKey2 ? nKey1 : nKey2;
   /* EVIDENCE-OF: R-65033-28449 The built-in BINARY collation compares
   ** strings byte by byte using the memcmp() function from the standard C
   ** library. */
-  assert( pKey1 && pKey2 );
   rc = memcmp(pKey1, pKey2, n);
   if( rc==0 ){
     rc = nKey1 - nKey2;
   }
   return rc;
+#endif
 }
 
 /*

@@ -5901,6 +5901,11 @@ int sqlite3BtreeLast(BtCursor *pCur, int *pRes){
 **     *pRes>0      The cursor is left pointing at an entry that
 **                  is larger than intKey.
 */
+#ifdef SQLITE_DANGER
+extern int danger_btree_table_search(
+  const u8*, const u8*, const u8*, u32, int, int, i64, int, int*, int*
+);
+#endif
 int sqlite3BtreeTableMoveto(
   BtCursor *pCur,          /* The cursor to be moved */
   i64 intKey,              /* The table key */
@@ -5981,6 +5986,31 @@ int sqlite3BtreeTableMoveto(
     ** a moveToChild() or moveToRoot() call would have detected corruption.  */
     assert( pPage->nCell>0 );
     assert( pPage->intKey );
+#ifdef SQLITE_DANGER
+    {
+      int drc = danger_btree_table_search(
+        pPage->aDataOfst, pPage->aCellIdx, pPage->aDataEnd,
+        pPage->maskPage, pPage->nCell, pPage->intKeyLeaf,
+        intKey, biasRight, &idx, &c
+      );
+      if( drc==11 ){
+        return SQLITE_CORRUPT_PAGE(pPage);
+      }else if( drc==0 ){
+        pCur->ix = (u16)idx;
+        if( !pPage->leaf ){
+          lwr = idx;
+          goto moveto_table_next_layer;
+        }else{
+          pCur->curFlags |= BTCF_ValidNKey;
+          pCur->info.nKey = intKey;
+          pCur->info.nSize = 0;
+          *pRes = 0;
+          return SQLITE_OK;
+        }
+      }
+      lwr = c<0 ? idx+1 : idx;
+    }
+#else
     lwr = 0;
     upr = pPage->nCell-1;
     assert( biasRight==0 || biasRight==1 );
@@ -6019,6 +6049,7 @@ int sqlite3BtreeTableMoveto(
       assert( lwr+upr>=0 );
       idx = (lwr+upr)>>1;  /* idx = (lwr+upr)/2; */
     }
+#endif
     assert( lwr==upr+1 || !pPage->leaf );
     assert( pPage->isInit );
     if( pPage->leaf ){

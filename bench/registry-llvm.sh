@@ -15,7 +15,7 @@ for c in core os access heap global alloc std; do
 done
 # --lib roots zero-argument functions. Reference each export for reachability.
 cp danger/native/lib.dg "$out/registry.rs"
-echo 'pub fn exports() -> usize { danger_posix_lock as usize ^ danger_posix_unlock as usize ^ danger_posix_close as usize ^ danger_wal_select_read_mark as usize ^ danger_wal_ckpt_bound as usize ^ danger_wal_ckpt_restart as usize ^ danger_wal_snapshot_check as usize ^ danger_interrupt_set as usize ^ danger_interrupt_get as usize ^ danger_interrupt_reset_if_idle as usize ^ danger_vdbe_begin as usize ^ danger_vdbe_end as usize ^ danger_hash_init as usize ^ danger_hash_clear as usize ^ danger_hash_find as usize ^ danger_hash_insert as usize ^ danger_put_varint as usize ^ danger_get_varint as usize ^ danger_varint_value as usize ^ danger_get_varint32 as usize ^ danger_varint_len as usize ^ danger_bitvec_test as usize ^ danger_bitvec_set as usize ^ danger_bitvec_clear as usize ^ danger_bitvec_destroy as usize ^ danger_randomness as usize ^ danger_heap_alarm as usize ^ danger_mem_lock as usize ^ danger_mem_unlock as usize ^ danger_mem_unlink as usize ^ danger_merge_swap as usize ^ danger_start_worker as usize ^ danger_join_worker as usize ^ danger_join_all as usize ^ danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
+echo 'pub fn exports() -> usize { danger_record_cmp_int as usize ^ danger_record_cmp_str as usize ^ danger_btree_table_search as usize ^ danger_add_i64 as usize ^ danger_sub_i64 as usize ^ danger_mul_i64 as usize ^ danger_binary_cmp as usize ^ danger_posix_lock as usize ^ danger_posix_unlock as usize ^ danger_posix_close as usize ^ danger_wal_select_read_mark as usize ^ danger_wal_ckpt_bound as usize ^ danger_wal_ckpt_restart as usize ^ danger_wal_snapshot_check as usize ^ danger_interrupt_set as usize ^ danger_interrupt_get as usize ^ danger_interrupt_reset_if_idle as usize ^ danger_vdbe_begin as usize ^ danger_vdbe_end as usize ^ danger_hash_init as usize ^ danger_hash_clear as usize ^ danger_hash_find as usize ^ danger_hash_insert as usize ^ danger_put_varint as usize ^ danger_get_varint as usize ^ danger_varint_value as usize ^ danger_get_varint32 as usize ^ danger_varint_len as usize ^ danger_bitvec_test as usize ^ danger_bitvec_set as usize ^ danger_bitvec_clear as usize ^ danger_bitvec_destroy as usize ^ danger_randomness as usize ^ danger_heap_alarm as usize ^ danger_mem_lock as usize ^ danger_mem_unlock as usize ^ danger_mem_unlink as usize ^ danger_merge_swap as usize ^ danger_start_worker as usize ^ danger_join_worker as usize ^ danger_join_all as usize ^ danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
 "$t/bin/rattle" mir --crate-name registry --no-debug-assertions registry --library-crates core,os,access,heap,global,alloc,std "${args[@]}" --output "$out/registry.rtm" "$out/registry.rs"
 # Probe host clang for native target triple, datalayout, CPU, and features so
 # mir-llvm emits native Mach-O IR directly for two-way LTO inlining.
@@ -42,6 +42,11 @@ import os, pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
 for name, result, params in [
+    ('record_cmp_int','i32',['i32','ptr','ptr','i64','i32','i32','i32','i32','ptr']),
+    ('record_cmp_str','i32',['i32','ptr','ptr','ptr','i32','i32','i32','i32','i32','ptr','ptr']),
+    ('btree_table_search','i32',['ptr','ptr','ptr','i32','i32','i32','i64','i32','ptr','ptr']),
+    ('add_i64','i32',['ptr','i64']), ('sub_i64','i32',['ptr','i64']),
+    ('mul_i64','i32',['ptr','i64']), ('binary_cmp','i32',['i32','ptr','i32','ptr']),
     ('posix_lock','i32',['ptr']*3+['i32']),
     ('posix_unlock','i32',['ptr']*3+['i32']*2),
     ('posix_close','void',['ptr']*4),
@@ -89,7 +94,7 @@ for name, result, params in [
     s = re.sub(symbol, '@danger_'+name,s)
 if os.getenv('SQLITE_DANGER_LTO') == '1':
     # Only force-inline tiny leaf helpers so LTO does not cascade-inline into sqlite3VdbeExec.
-    s = re.sub(r'^(define .*@danger_(?:status_|bt_|pin|unpin|varint_len|interrupt_|vdbe_|heap_alarm|mem_lock|mem_unlock)\(.*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
+    s = re.sub(r'^(define .*@danger_(?:status_|bt_|pin|unpin|varint_len|interrupt_|vdbe_|heap_alarm|mem_lock|mem_unlock|add_i64|sub_i64|mul_i64)\(.*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
 p.write_text(s)
 PY
 flags=()

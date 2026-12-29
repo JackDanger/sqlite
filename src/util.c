@@ -2015,6 +2015,14 @@ int sqlite3SafetyCheckSickOrOk(sqlite3 *db){
 ** Return 0 on success.  Or if the operation would have resulted in an
 ** overflow, leave *pA unchanged and return 1.
 */
+#ifdef SQLITE_DANGER
+extern int danger_add_i64(i64*, i64);
+extern int danger_sub_i64(i64*, i64);
+extern int danger_mul_i64(i64*, i64);
+int sqlite3AddInt64(i64 *pA, i64 iB){ return danger_add_i64(pA, iB); }
+int sqlite3SubInt64(i64 *pA, i64 iB){ return danger_sub_i64(pA, iB); }
+int sqlite3MulInt64(i64 *pA, i64 iB){ return danger_mul_i64(pA, iB); }
+#else
 int sqlite3AddInt64(i64 *pA, i64 iB){
 #if GCC_VERSION>=5004000 && !defined(__INTEL_COMPILER)
   return __builtin_add_overflow(*pA, iB, pA);
@@ -2071,6 +2079,7 @@ int sqlite3MulInt64(i64 *pA, i64 iB){
   return 0;
 #endif
 }
+#endif
 
 /*
 ** Compute the absolute value of a 32-bit signed integer, if possible.  Or

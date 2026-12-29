@@ -1673,3 +1673,165 @@ pub unsafe extern "C" fn danger_posix_close(
         *fd = -1;
     }
 }
+
+// Hot-path VDBE record comparators (src/vdbeaux.c: vdbeRecordCompareInt,
+// vdbeRecordCompareString), B-tree table binary search (src/btree.c),
+// checked 64-bit arithmetic (src/util.c), and BINARY collation (src/main.c).
+unsafe extern "C" {
+    fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32;
+    fn danger_vdbe_cmp_fallback(n_key1: i32, p_key1: *const u8, p_pkey2: *mut c_void, skip: i32) -> i32;
+}
+
+static INT_SHIFT: [u8; 7] = [0, 56, 48, 40, 32, 16, 0];
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_record_cmp_int(
+    n_key1: i32, p_key1: *const u8, p_pkey2: *mut c_void,
+    v: i64, r1: i32, r2: i32, default_rc: i32, n_field: i32, eq_seen: *mut u8,
+) -> i32 {
+    let hdr0 = (*p_key1 & 0x3f) as usize;
+    let serial_type = *p_key1.add(1) as u32;
+    let lhs: i64 = if serial_type.wrapping_sub(1) <= 5 {
+        let raw = u64::from_be(std::ptr::read_unaligned(p_key1.add(hdr0).cast::<u64>()));
+        let shift = *INT_SHIFT.as_ptr().add(serial_type as usize);
+        (raw as i64) >> shift
+    } else if serial_type == 8 || serial_type == 9 {
+        (serial_type - 8) as i64
+    } else {
+        return danger_vdbe_cmp_fallback(n_key1, p_key1, p_pkey2, 0);
+    };
+    if v > lhs {
+        r1
+    } else if v < lhs {
+        r2
+    } else if n_field > 1 {
+        danger_vdbe_cmp_fallback(n_key1, p_key1, p_pkey2, 1)
+    } else {
+        *eq_seen = 1;
+        default_rc
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_record_cmp_str(
+    n_key1: i32, p_key1: *const u8, p_pkey2: *mut c_void,
+    z2: *const u8, n2: i32, r1: i32, r2: i32, default_rc: i32, n_field: i32,
+    eq_seen: *mut u8, err_code: *mut u8,
+) -> i32 {
+    let b1 = *p_key1.add(1) as i8;
+    let serial_type: i32 = if b1 < 0 {
+        let b2 = *p_key1.add(2);
+        if b2 >= 0x80 {
+            return danger_vdbe_cmp_fallback(n_key1, p_key1, p_pkey2, 0);
+        }
+        (((b1 as u8 & 0x7f) as i32) << 7) | (b2 as i32)
+    } else {
+        b1 as i32
+    };
+    if serial_type < 12 {
+        return r1;
+    }
+    if (serial_type & 1) == 0 {
+        return r2;
+    }
+    let sz_hdr = *p_key1 as i32;
+    let n_str = (serial_type - 12) >> 1;
+    if sz_hdr + n_str > n_key1 {
+        *err_code = 11; // SQLITE_CORRUPT
+        return 0;
+    }
+    let n_cmp = if n2 < n_str { n2 } else { n_str } as usize;
+    let cmp = memcmp(p_key1.add(sz_hdr as usize), z2, n_cmp);
+    if cmp > 0 {
+        r2
+    } else if cmp < 0 {
+        r1
+    } else {
+        let diff = n_str - n2;
+        if diff == 0 {
+            if n_field > 1 {
+                danger_vdbe_cmp_fallback(n_key1, p_key1, p_pkey2, 1)
+            } else {
+                *eq_seen = 1;
+                default_rc
+            }
+        } else if diff > 0 {
+            r2
+        } else {
+            r1
+        }
+    }
+}
+
+// Returns: 0 = exact match (*idx_out = idx), 1 = not found (*idx_out = idx, *c_out = c),
+// 11 = SQLITE_CORRUPT_PAGE.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_btree_table_search(
+    a_data_ofst: *const u8, a_cell_idx: *const u8, a_data_end: *const u8,
+    mask_page: u32, n_cell: i32, int_key_leaf: i32, int_key: i64, bias_right: i32,
+    idx_out: *mut i32, c_out: *mut i32,
+) -> i32 {
+    let mut lwr: i32 = 0;
+    let mut upr: i32 = n_cell - 1;
+    let mut idx: i32 = upr >> (1 - bias_right);
+    loop {
+        let slot_ptr = a_cell_idx.add((idx as usize) * 2);
+        let raw_off = u16::from_be(std::ptr::read_unaligned(slot_ptr.cast::<u16>())) as u32;
+        let mut p_cell = a_data_ofst.add((mask_page & raw_off) as usize);
+        if int_key_leaf != 0 {
+            loop {
+                let b = *p_cell;
+                p_cell = p_cell.add(1);
+                if b < 0x80 { break; }
+                if p_cell >= a_data_end { return 11; }
+            }
+        }
+        let n_cell_key = danger_varint_value(p_cell);
+        if n_cell_key < int_key {
+            lwr = idx + 1;
+            if lwr > upr {
+                *idx_out = idx;
+                *c_out = -1;
+                return 1;
+            }
+        } else if n_cell_key > int_key {
+            upr = idx - 1;
+            if lwr > upr {
+                *idx_out = idx;
+                *c_out = 1;
+                return 1;
+            }
+        } else {
+            *idx_out = idx;
+            return 0;
+        }
+        idx = (lwr + upr) >> 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_add_i64(pa: *mut i64, b: i64) -> i32 {
+    let (res, ov) = (*pa).overflowing_add(b);
+    if ov { 1 } else { *pa = res; 0 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_sub_i64(pa: *mut i64, b: i64) -> i32 {
+    let (res, ov) = (*pa).overflowing_sub(b);
+    if ov { 1 } else { *pa = res; 0 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_mul_i64(pa: *mut i64, b: i64) -> i32 {
+    let (res, ov) = (*pa).overflowing_mul(b);
+    if ov { 1 } else { *pa = res; 0 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_binary_cmp(
+    n1: i32, p1: *const u8, n2: i32, p2: *const u8,
+) -> i32 {
+    let n = if n1 < n2 { n1 } else { n2 } as usize;
+    let rc = memcmp(p1, p2, n);
+    if rc == 0 { n1 - n2 } else { rc }
+}
