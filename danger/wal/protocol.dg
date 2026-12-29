@@ -1,0 +1,83 @@
+// SQLite WAL protocol, reduced to reader marks, writer exclusion, and
+// checkpoint backfill. See src/wal.c and src/wal.h in the upstream tree.
+
+use std::sync::Mutex;
+
+param WRITES: u64 = 1_000;
+model { WRITES = 2; }
+variant skip_readmark;
+variant allow_parallel_writers;
+
+struct WalState {
+    reader_active: bool,
+    reader_mark: u64,
+    writer_active: bool,
+    writers_active: u64,
+    wal_end: u64,
+    checkpointed: u64,
+}
+shared gate: Mutex<WalState> = WalState {
+    reader_active: false, reader_mark: 0, writer_active: false,
+    writers_active: 0, wal_end: 0, checkpointed: 0,
+};
+shared release_reader: bool = false;
+shared progress: u64 = 0;
+
+proc Reader {
+    lock state = gate {
+        state.reader_mark = state.wal_end;
+        state.reader_active = true;
+    }
+    let released = load release_reader until |v| v;
+    lock state = gate {
+        state.reader_active = false;
+    }
+}
+
+proc Writer[i in 0..2] {
+    let mut acquired: bool = false;
+    lock state = gate {
+        if !state.writer_active || allow_parallel_writers {
+            state.writer_active = true;
+            state.writers_active += 1;
+            acquired = true;
+        }
+    }
+    if acquired {
+        lock state = gate {
+            state.wal_end += 1;
+            let now: u64 = state.wal_end;
+            store progress = now;
+            state.writers_active -= 1;
+            if state.writers_active == 0 {
+                state.writer_active = false;
+            }
+        }
+    }
+}
+
+proc Checkpointer {
+    let ready = load progress until |n| n >= 1;
+    lock state = gate {
+        let mut target: u64 = state.wal_end;
+        if !skip_readmark && state.reader_active && state.reader_mark < target {
+            target = state.reader_mark;
+        }
+        state.checkpointed = target;
+    }
+    store release_reader = true;
+}
+
+invariant one_writer_at_a_time: gate.writers_active <= 1;
+invariant checkpoint_keeps_reader_snapshot: !gate.reader_active || gate.checkpointed <= gate.reader_mark;
+invariant checkpoint_does_not_pass_wal: gate.checkpointed <= gate.wal_end;
+invariant readers_hold_a_published_mark: !gate.reader_active || gate.reader_mark <= gate.wal_end;
+invariant writer_flag_matches_count: gate.writer_active == (gate.writers_active > 0);
+invariant reader_waits_for_release: !(Reader[0].done() && forall p in Writer { p.done() } && Checkpointer[0].done()) || Reader[0].released;
+invariant checkpointer_observes_new_frame: !Checkpointer[0].done() || Checkpointer[0].ready >= 1;
+invariant checkpoint_respects_completed_reader: !(Reader[0].done() && forall p in Writer { p.done() } && Checkpointer[0].done() && gate.reader_mark == 1) || gate.checkpointed == 1;
+invariant reader_mark_is_published: gate.reader_mark <= progress;
+
+expect [] => pass;
+expect [skip_readmark] => violates checkpoint_keeps_reader_snapshot;
+expect [allow_parallel_writers] => violates one_writer_at_a_time;
