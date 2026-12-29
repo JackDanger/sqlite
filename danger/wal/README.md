@@ -46,6 +46,23 @@ lock slots, the `SQLITE_ENABLE_SETLK_TIMEOUT` mutex path, and WAL-index
 protocol state. It does not model selecting read marks or checkpoint ranges;
 those remain in `protocol.dg` and `restart_checkpoint.dg`.
 
+`snapshot_open.dg` models `sqlite3_snapshot_open()` when it upgrades an
+existing read transaction. `sqlite3PagerSnapshotCheck()` obtains the shared
+CHECKPOINTER lock and keeps it through the old B-tree transaction commit,
+snapshot installation, and start of the new read transaction. The WAL layer
+checks both the saved header salt and that `mxFrame` has not fallen behind
+`nBackfillAttempted`; a WAL restart or checkpoint past the saved frame makes
+the handle unavailable. The model schedules that opener against one
+checkpointer and one WAL restarter. Its expected mutations remove the
+CHECKPOINTER guard or skip either stale-handle check.
+
+This model reduces the shared CHECKPOINTER lock and reader-mark ownership to
+booleans for one connection and one snapshot. It abstracts B-tree commit
+errors, active VDBE constraints, lock acquisition failure, other connections,
+page reads, and WAL-index memory. It does not model the separate public API
+preconditions or the lifetime contract of a snapshot returned by
+`sqlite3_snapshot_get()`.
+
 With a current Danger CLI:
 
 ```sh
@@ -61,6 +78,11 @@ danger audit danger/wal/restart_checkpoint.dg --brief
 danger check danger/wal/shm_lock_compat.dg --brief
 danger test danger/wal/shm_lock_compat.dg --brief
 danger audit danger/wal/shm_lock_compat.dg --brief
+
+danger check danger/wal/snapshot_open.dg --brief
+danger test danger/wal/snapshot_open.dg --brief
+danger audit danger/wal/snapshot_open.dg --brief
+danger prove danger/wal/snapshot_open.dg --brief
 ```
 
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
@@ -78,3 +100,7 @@ to the model above.
 With the same Danger build, the SHM compatibility model passed `check` with 9
 settled claims, `test` with 4/4 cases, and a strong `audit` with 18/18
 generated breaks closed.
+
+The snapshot-open model passed with Danger `67401ecc9d262cfc8d0d20a319c2fedba9de1c29`:
+`check` settled 16 claims, `test` passed 8/8 cases, `audit` was strong with
+28/28 generated breaks closed, and `prove` settled every claim.

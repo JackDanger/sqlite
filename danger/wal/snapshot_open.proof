@@ -1,0 +1,127 @@
+// Helper facts for snapshot_open.dg, written by `danger prove snapshot_open.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof opened_snapshot_has_current_generation {
+    fact !wal.snapshot_generation;
+    fact wal.backfill_attempted != wal.snapshot_frame;
+    fact wal.snapshot_frame != 3;
+    fact !wal.checked || wal.backfill_attempted < wal.snapshot_frame;
+    fact !wal.checked || !wal.generation;
+    fact !wal.checked || wal.checkpoint_shared || wal.reader_active;
+    fact !wal.opened || wal.reader_active;
+    fact wal.snapshot_frame >= 1;
+}
+
+proof opened_snapshot_was_not_backfilled {
+    fact !wal.snapshot_generation;
+    fact wal.backfill_attempted != wal.snapshot_frame;
+    fact wal.snapshot_frame != 3;
+    fact !wal.checked || wal.backfill_attempted < wal.snapshot_frame;
+    fact !wal.checked || !wal.generation;
+    fact !wal.checked || wal.checkpoint_shared || wal.reader_active;
+    fact !wal.opened || wal.reader_active;
+    fact wal.snapshot_frame >= 1;
+}
+
+proof opened_snapshot_is_valid {
+    fact !wal.snapshot_generation;
+    fact wal.backfill_attempted != wal.snapshot_frame;
+    fact wal.snapshot_frame != 3;
+    fact !wal.checked || wal.backfill_attempted < wal.snapshot_frame;
+    fact !wal.checked || !wal.generation;
+    fact !wal.checked || wal.checkpoint_shared || wal.reader_active;
+    fact !wal.opened || wal.reader_active;
+    fact wal.snapshot_frame >= 1;
+}
+
+proof rejected_snapshot_did_not_open {
+    fact wal.backfill_attempted <= 3;
+    fact !wal.snapshot_generation;
+    fact !(wal.checkpoint_shared || wal.checked) || !wal.generation;
+    fact wal.backfill_attempted != wal.snapshot_frame;
+    fact !(SnapshotOpener.at("start") || SnapshotOpener.at("lock state = wal", 1)) || !wal.reader_active;
+    fact !(wal.checkpoint_shared || wal.checked) || wal.backfill_attempted < wal.snapshot_frame;
+    fact wal.snapshot_frame != 3;
+    fact !Resetter.done() || wal.checkpoint_busy || wal.generation;
+    fact !wal.checked || wal.checkpoint_shared || wal.reader_active;
+    fact !wal.opened || wal.reader_active;
+    fact !(Resetter.at("start") || Resetter.at("lock state = wal")) || wal.generation == wal.snapshot_generation;
+    fact wal.snapshot_frame >= 1;
+}
+
+proof checkpoint_busy_has_a_reader_or_validation_guard {
+    fact !wal.snapshot_generation;
+    fact !wal.checkpoint_shared || !wal.generation;
+    fact wal.backfill_attempted != wal.snapshot_frame;
+    fact !wal.checkpoint_shared || wal.backfill_attempted < wal.snapshot_frame;
+    fact wal.snapshot_frame != 3;
+    fact wal.snapshot_frame >= 1;
+}
+
+proof rejection_means_generation_changed {
+    fact wal.backfill_attempted <= 3;
+    fact !wal.snapshot_generation;
+    fact !wal.checkpoint_shared || !wal.generation;
+    fact wal.backfill_attempted != wal.snapshot_frame;
+    fact !wal.checkpoint_shared || wal.backfill_attempted < wal.snapshot_frame;
+    fact wal.snapshot_frame != 3;
+    fact !Resetter.done() || wal.checkpoint_busy || wal.generation;
+    fact !(Resetter.at("start") || Resetter.at("lock state = wal")) || wal.generation == wal.snapshot_generation;
+    fact wal.snapshot_frame >= 1;
+}
+
+proof rejection_means_checkpoint_passed_snapshot {
+    fact wal.backfill_attempted <= 3;
+    fact !wal.snapshot_generation;
+    fact !wal.checkpoint_shared || !wal.generation;
+    fact wal.backfill_attempted != wal.snapshot_frame;
+    fact !wal.checkpoint_shared || wal.backfill_attempted < wal.snapshot_frame;
+    fact wal.snapshot_frame != 3;
+    fact !Resetter.done() || wal.checkpoint_busy || wal.generation;
+    fact !(Resetter.at("start") || Resetter.at("lock state = wal")) || wal.generation == wal.snapshot_generation;
+    fact wal.snapshot_frame >= 1;
+}
+
+proof checkpoint_cannot_pass_a_checked_snapshot {
+    fact !Checkpointer.done() || wal.checkpoint_busy || wal.backfill_attempted != 1;
+}
+
+proof snapshot_lock_is_released_at_completion {
+    fact wal.backfill_attempted <= 3;
+    fact !wal.snapshot_generation;
+    fact !wal.checkpoint_shared || !wal.generation;
+    fact wal.backfill_attempted != wal.snapshot_frame;
+    fact !wal.checkpoint_shared || wal.backfill_attempted < wal.snapshot_frame;
+    fact wal.snapshot_frame != 3;
+    fact !SnapshotOpener.done() || !wal.checkpoint_shared;
+    fact !Resetter.done() || wal.checkpoint_busy || wal.generation;
+    fact !(Resetter.at("start") || Resetter.at("lock state = wal")) || wal.generation == wal.snapshot_generation;
+    fact wal.snapshot_frame >= 1;
+    fact !SnapshotOpener.at("lock state = wal", 2) || wal.checked || wal.rejected;
+}
+
+proof checkpoint_and_restart_are_blocked_by_open {
+    fact !wal.snapshot_generation;
+    fact !Resetter.done() || wal.checkpoint_busy || wal.generation;
+    fact !(Resetter.at("start") || Resetter.at("lock state = wal")) || wal.generation == wal.snapshot_generation;
+}
+
+proof snapshot_open_finishes_with_a_result {
+    fact !SnapshotOpener.at("lock state = wal", 2) || wal.checked || wal.rejected;
+}
+
+proof no_reader_after_rejection {
+    fact wal.backfill_attempted <= 3;
+    fact !wal.snapshot_generation;
+    fact !(wal.checkpoint_shared || wal.checked) || !wal.generation;
+    fact wal.backfill_attempted != wal.snapshot_frame;
+    fact !(SnapshotOpener.at("start") || SnapshotOpener.at("lock state = wal", 1)) || !wal.reader_active;
+    fact !(wal.checkpoint_shared || wal.checked) || wal.backfill_attempted < wal.snapshot_frame;
+    fact wal.snapshot_frame != 3;
+    fact !Resetter.done() || wal.checkpoint_busy || wal.generation;
+    fact !wal.checked || wal.checkpoint_shared || wal.reader_active;
+    fact !(Resetter.at("start") || Resetter.at("lock state = wal")) || wal.generation == wal.snapshot_generation;
+    fact wal.snapshot_frame >= 1;
+}

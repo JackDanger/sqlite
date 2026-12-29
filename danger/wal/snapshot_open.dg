@@ -1,0 +1,110 @@
+// Historical WAL snapshot validation and read-transaction adoption, reduced
+// from sqlite3_snapshot_open() in src/main.c and walBeginReadTransaction()
+// plus sqlite3WalSnapshotCheck() in src/wal.c. A shared CHECKPOINTER lock
+// protects validation until the new read transaction owns its WAL snapshot.
+
+variant omit_checkpoint_guard;
+variant ignore_backfill_attempt;
+variant ignore_generation_salt;
+
+struct SnapshotState {
+    generation: bool,
+    snapshot_generation: bool,
+    snapshot_frame: u64,
+    backfill_attempted: u64,
+    checkpoint_shared: bool,
+    checked: bool,
+    opened: bool,
+    rejected: bool,
+    reader_active: bool,
+    reader_generation: bool,
+    reader_frame: u64,
+    checkpoint_busy: bool,
+}
+
+shared wal: Mutex<SnapshotState> = SnapshotState {
+    generation: false,
+    snapshot_generation: false,
+    snapshot_frame: 2,
+    backfill_attempted: 1,
+    checkpoint_shared: false,
+    checked: false,
+    opened: false,
+    rejected: false,
+    reader_active: false,
+    reader_generation: false,
+    reader_frame: 0,
+    checkpoint_busy: false,
+};
+
+proc SnapshotOpener {
+    lock state = wal {
+        if !omit_checkpoint_guard {
+            state.checkpoint_shared = true;
+        }
+
+        if (ignore_generation_salt || state.snapshot_generation == state.generation)
+            && (ignore_backfill_attempt || state.snapshot_frame >= state.backfill_attempted) {
+            state.checked = true;
+        } else {
+            state.rejected = true;
+            if !omit_checkpoint_guard {
+                state.checkpoint_shared = false;
+            }
+        }
+    }
+
+    lock state = wal {
+        if state.checked {
+            state.opened = true;
+            state.reader_active = true;
+            state.reader_generation = state.snapshot_generation;
+            state.reader_frame = state.snapshot_frame;
+            if !omit_checkpoint_guard {
+                state.checkpoint_shared = false;
+            }
+        }
+    }
+}
+
+proc Checkpointer {
+    lock state = wal {
+        if state.checkpoint_shared || state.reader_active {
+            state.checkpoint_busy = true;
+        } else {
+            // The checkpoint has attempted to write a frame newer than the
+            // saved snapshot. That snapshot can no longer be opened.
+            state.backfill_attempted = 3;
+        }
+    }
+}
+
+proc Resetter {
+    lock state = wal {
+        if state.checkpoint_shared || state.reader_active {
+            state.checkpoint_busy = true;
+        } else {
+            // walRestartHdr() changes the WAL salt, invalidating old handles.
+            state.generation = !state.generation;
+            state.backfill_attempted = 0;
+        }
+    }
+}
+
+invariant opened_snapshot_has_current_generation: !wal.opened || wal.reader_generation == wal.generation;
+invariant opened_snapshot_was_not_backfilled: !wal.opened || wal.reader_frame >= wal.backfill_attempted;
+invariant opened_snapshot_is_valid: !wal.opened || (wal.reader_generation == wal.generation && wal.reader_frame >= wal.backfill_attempted);
+invariant rejected_snapshot_did_not_open: !wal.rejected || !wal.opened;
+invariant checkpoint_busy_has_a_reader_or_validation_guard: !wal.checkpoint_busy || wal.checkpoint_shared || wal.reader_active;
+invariant rejection_means_generation_changed: !wal.rejected || wal.snapshot_generation != wal.generation || wal.snapshot_frame < wal.backfill_attempted;
+invariant rejection_means_checkpoint_passed_snapshot: !wal.rejected || wal.snapshot_frame < wal.backfill_attempted || wal.snapshot_generation != wal.generation;
+invariant checkpoint_cannot_pass_a_checked_snapshot: !(SnapshotOpener[0].done() && Checkpointer[0].done() && wal.backfill_attempted == 1) || wal.checkpoint_busy || wal.reader_active;
+invariant snapshot_lock_is_released_at_completion: !(SnapshotOpener[0].done() && Checkpointer[0].done() && Resetter[0].done()) || !wal.checkpoint_shared;
+invariant checkpoint_and_restart_are_blocked_by_open: !(SnapshotOpener[0].done() && Checkpointer[0].done() && Resetter[0].done() && !wal.generation) || wal.checkpoint_busy;
+invariant snapshot_open_finishes_with_a_result: !SnapshotOpener[0].done() || wal.opened || wal.rejected;
+invariant no_reader_after_rejection: !wal.rejected || !wal.reader_active;
+
+expect [] => pass;
+expect [omit_checkpoint_guard] => violates opened_snapshot_was_not_backfilled;
+expect [ignore_backfill_attempt] => violates opened_snapshot_was_not_backfilled;
+expect [ignore_generation_salt] => violates opened_snapshot_has_current_generation;
