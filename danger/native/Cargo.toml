@@ -1,0 +1,9 @@
+[package]
+name = "sqlite-danger"
+version = "0.1.0"
+edition = "2021"
+[lib]
+path = "lib.dg"
+crate-type = ["staticlib"]
+[profile.release]
+panic = "abort"

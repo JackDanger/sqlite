@@ -1,0 +1,20 @@
+use std::ffi::c_void;
+type Entry = Option<unsafe extern "C" fn()>;
+type Lock = unsafe extern "C" fn(*mut c_void);
+
+// SQLite owns the registry and provides its configured static main mutex.
+// Pass addresses, never a snapshot taken before entering the critical section.
+// Safety: count and table must remain live and all writers use this lock.
+// A successful lookup can still return a null callback.
+#[no_mangle]
+pub unsafe extern "C" fn danger_extension_at(
+    mutex: *mut c_void, enter: Lock, leave: Lock,
+    count: *const u32, table: *const *const Entry, index: u32,
+    out: *mut Entry,
+) -> i32 {
+    enter(mutex);
+    let found = index < *count;
+    *out = if found { *(*table).add(index as usize) } else { None };
+    leave(mutex);
+    found as i32
+}

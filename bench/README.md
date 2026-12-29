@@ -54,3 +54,24 @@ There is no apples-to-apples comparison between a Danger-compiled SQLite engine 
 engine yet. The complete SQLite engine remains C; the `.dg` models do not execute SQL or read SQLite
 database files. A Danger runtime result belongs here after a compatible engine and the same SQL
 workload exist on both sides.
+
+## Native extension lookup
+
+Run `bench/build-native.sh /tmp/sqlite-pair` then
+`python3 bench/compare-native.py /tmp/sqlite-pair`. Both builds use the same
+amalgamation and cc -O2. Only the second enables SQLITE_DANGER and links the
+Danger static library built with the rustc backend.
+
+On the M1 Pro, eight alternating pairs gave these median elapsed seconds.
+
+| In-memory workload | Original C path | Danger lookup |
+|---|---:|---:|
+| Four threads opening and closing 10,000 databases each | 0.3325 | 0.3320 |
+| speedtest1 main size 25, big transactions | 0.3970 | 0.3971 |
+
+The first Danger SQL run took 0.5264 seconds and is included. The remaining
+seven took 0.3957–0.3986 seconds. Neither median gap establishes a winner.
+The opens program registers, invokes and cancels one callback before the
+threaded empty-registry phase. It does not exercise concurrent registration.
+The default speedtest1 mix failed on the original path with a missing config
+table using :memory:, so the comparison explicitly selects main.

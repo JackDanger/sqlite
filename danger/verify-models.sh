@@ -4,7 +4,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 danger=${DANGER:-danger}
 python=${PYTHON:-python3}
-find danger -type f -name '*.dg' -print | sort | while IFS= read -r model; do
+find danger -path danger/native -prune -o -type f -name '*.dg' -print | sort | while IFS= read -r model; do
     "$danger" check "$model" --brief >/dev/null
     report=$("$danger" test "$model" --brief)
     printf '%s' "$report" | "$python" -c '

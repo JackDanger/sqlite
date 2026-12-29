@@ -919,6 +919,14 @@ void sqlite3_reset_auto_extension(void){
 **
 ** If anything goes wrong, set an error in the database connection.
 */
+#ifdef SQLITE_DANGER
+typedef void (*DangerEntry)(void);
+static void dangerEnter(void *p){ sqlite3_mutex_enter((sqlite3_mutex*)p); }
+static void dangerLeave(void *p){ sqlite3_mutex_leave((sqlite3_mutex*)p); }
+extern int danger_extension_at(void*, void(*)(void*), void(*)(void*),
+                               const u32*, DangerEntry**, u32, DangerEntry*);
+#endif
+
 void sqlite3AutoLoadExtensions(sqlite3 *db){
   u32 i;
   int go = 1;
@@ -926,10 +934,12 @@ void sqlite3AutoLoadExtensions(sqlite3 *db){
   sqlite3_loadext_entry xInit;
 
   wsdAutoextInit;
+#ifndef SQLITE_DANGER
   if( wsdAutoext.nExt==0 ){
     /* Common case: early out without every having to acquire a mutex */
     return;
   }
+#endif
   for(i=0; go; i++){
     char *zErrmsg;
 #if SQLITE_THREADSAFE
@@ -940,6 +950,17 @@ void sqlite3AutoLoadExtensions(sqlite3 *db){
 #else
     const sqlite3_api_routines *pThunk = &sqlite3Apis;
 #endif
+#ifdef SQLITE_DANGER
+    DangerEntry entry;
+    go = danger_extension_at(
+#if SQLITE_THREADSAFE
+        mutex,
+#else
+        0,
+#endif
+        dangerEnter, dangerLeave, &wsdAutoext.nExt, &wsdAutoext.aExt, i, &entry);
+    xInit = (sqlite3_loadext_entry)entry;
+#else
     sqlite3_mutex_enter(mutex);
     if( i>=wsdAutoext.nExt ){
       xInit = 0;
@@ -948,6 +969,7 @@ void sqlite3AutoLoadExtensions(sqlite3 *db){
       xInit = (sqlite3_loadext_entry)wsdAutoext.aExt[i];
     }
     sqlite3_mutex_leave(mutex);
+#endif
     zErrmsg = 0;
     if( xInit && (rc = xInit(db, &zErrmsg, pThunk))!=0 ){
       sqlite3ErrorWithMsg(db, rc,
