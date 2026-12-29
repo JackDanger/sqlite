@@ -147,3 +147,18 @@ pairs on M1 Pro using SQLITE_DANGER_LTO=1 yielded median wall times in ms.
 The first Danger shared-cache run took 208 ms and is included. The remaining
 seven ranged from 80.6 to 82.3 ms. Both builds returned the expected lock
 errors and final value. All five pairs of sample ranges overlap.
+
+## Unix WAL integration
+
+The LTO build at b463eec on M1 Pro ran eight alternating pairs. The
+file-backed WAL workload took a median 90.5 ms upstream and 89.9 ms
+with Danger. Ranges were 88.0–100.9 and 83.1–93.6 ms respectively.
+The in-memory speedtest1 main medians were 401.8 and 401.3 ms.
+Neither workload establishes a repeatable speed advantage.
+
+[wal.c](wal.c) pins a snapshot while two writer threads each commit 2,000
+updates with synchronous=NORMAL. A separate connection checks the final
+value and partial passive checkpoint before the original reader commits.
+A truncating checkpoint must then finish and the reader must see 4,000.
+The arm64 disassembly shows unixShmLock calling danger_shm and that function
+calling danger_os_lock. This covers threads within one process.
