@@ -27,6 +27,34 @@ hazard, not a translation of the OS locking implementation.
 
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
 
+## POSIX WAL shared-memory node lifetime
+
+`shm_node_lifetime.dg` models the `unixShmNode.nRef` lifetime protocol in
+`src/os_unix.c`. `unixShmMap()` finds or creates the node and increments
+`nRef` while `unixEnterMutex()` is held. `unixShmUnmap()` first removes one
+connection from `pFirst` under `pShmMutex`, then decrements `nRef` and calls
+`unixShmPurge()` for the last reference while still holding `unixEnterMutex()`.
+The shared global mutex makes lookup/ref-increment and last-reference
+decrement/purge indivisible with respect to each other.
+
+The model schedules one last close against a second connection mapping the
+same SHM node. It checks reference count and node generation, and injects
+`release_global_before_purge`: after the close reaches zero references, the
+second map may retain the still-published node before a stale purge frees it.
+That mutation is expected to violate `mapped_handle_has_live_node`. It is a
+model mutation, not an observed SQLite defect.
+
+The model abstracts list operations, allocation, `unixMutex` and `pShmMutex`
+implementation, OS mapping/unmapping, file descriptors, errors and
+cross-process synchronization. Audit accepts document these boundaries; the
+checker treats each protected refcount/list transition as one state update.
+This model focuses on the gap between a zero reference count and purge, not on
+the lower-level linked-list pointer race.
+
+With Danger `67401ecc9d262cfc8d0d20a319c2fedba9de1c29`, check passes with nine
+settled claims, all four test cases pass, and audit is strong with 14/14
+mutations closed and no unnoticed or undecided breaks.
+
 ## Windows pending-byte admission
 
 `windows_pending_gate.dg` reduces `winLock()` and `winUnlock()` in
