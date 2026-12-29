@@ -1,0 +1,9 @@
+// Helper facts for btree_retry.dg, written by `danger prove btree_retry.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof restore_before_return {
+    fact !(reverse.at("lock b = high", 1) || reverse.at("lock a = low", 2) || reverse.at("lock b = high", 2)) || reverse.depth == 2;
+    fact !reverse.at("lock a = low", 1);
+}

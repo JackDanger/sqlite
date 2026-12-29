@@ -36,7 +36,7 @@ for executable in danger-wal danger-shared danger-status danger-opens danger-spe
   inspect=$executable
   if [ -n "$lto" ]; then inspect=$archive; fi
   nm "$inspect" > "$executable.symbols"
-  for symbol in shm conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
+  for symbol in bt_enter bt_leave shm conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
     grep -Eq " T _?danger_${symbol}$" "$executable.symbols" || exit 1
   done
 done

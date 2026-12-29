@@ -236,3 +236,38 @@ pub unsafe extern "C" fn danger_shm(
     }
     0
 }
+
+// The connection mutex pins this list, sorted by BtShared address.
+// Only the nonblocking try may run while a higher mutex is held.
+unsafe extern "C" {
+    fn danger_bt_try(tree: *mut c_void) -> i32;
+    fn danger_bt_next(tree: *mut c_void) -> *mut c_void;
+    fn danger_bt_held(tree: *mut c_void) -> i32;
+    fn danger_bt_wanted(tree: *mut c_void) -> i32;
+    fn danger_bt_lock(tree: *mut c_void);
+    fn danger_bt_unlock(tree: *mut c_void);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_bt_enter(tree: *mut c_void, depth: *mut i32, held: i32) {
+    *depth += 1;
+    if held != 0 || danger_bt_try(tree) == 0 { return; }
+    let first = danger_bt_next(tree);
+    let mut later = first;
+    while !later.is_null() {
+        if danger_bt_held(later) != 0 { danger_bt_unlock(later); }
+        later = danger_bt_next(later);
+    }
+    danger_bt_lock(tree);
+    later = first;
+    while !later.is_null() {
+        if danger_bt_wanted(later) != 0 { danger_bt_lock(later); }
+        later = danger_bt_next(later);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_bt_leave(tree: *mut c_void, depth: *mut i32) {
+    *depth -= 1;
+    if *depth == 0 { danger_bt_unlock(tree); }
+}

@@ -3,7 +3,7 @@
 The checkout contains the complete SQLite upstream source at commit
 `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`. The `.dg` files below are
 executable concurrency models of selected protocols. The optional [native build](native/lib.dg) replaces the automatic extension
-lookup, registration, cancellation and reset critical sections in SQLite. It also runs 64-bit global status updates and snapshots in Danger. Danger manages the shared-cache table lock list and Unix WAL slot transitions. The remaining SQL engine runs in C.
+lookup, registration, cancellation and reset critical sections in SQLite. It also runs 64-bit global status updates and snapshots in Danger. Danger manages B-tree mutex recursion and ordering, the shared-cache table lock list and Unix WAL slot transitions. The remaining SQL engine runs in C.
 Run `bench/build-native.sh /tmp/sqlite-pair --functional` to build both configurations.
 Omit `--functional` for the release MIR and LLVM build on arm64 macOS. The registry model
 checks an abstraction and does not prove the FFI implementation.
@@ -18,6 +18,7 @@ checks an abstraction and does not prove the FFI implementation.
 | Snapshot validation and read-transaction adoption under checkpoint guard | `src/main.c:sqlite3_snapshot_open`, `src/wal.c:walBeginReadTransaction`, `sqlite3WalSnapshotCheck` | [`wal/snapshot_open.dg`](wal/snapshot_open.dg) | check passes; 8 expectations pass; audit strong, 28/28 mutations closed; proof settles all claims |
 | Shared-cache table locks and read-uncommitted exception | `src/btree.c`, `src/btmutex.c` | [`shared_cache/table_locks.dg`](shared_cache/table_locks.dg) | check passes; 8 expectations pass; audit strong, 16/16 mutations closed |
 | Online backup source/destination lock order and page refresh | `src/backup.c` | [`backup/step_update.dg`](backup/step_update.dg) | check passes; 4 expectations pass; audit strong, 17/17 mutations closed |
+| Failed B-tree try-lock, ordered retry and restoration | `src/btmutex.c` | [btree_retry.dg](mutex/btree_retry.dg) | 6 expectations, strong audit with 13 mutations closed, restoration proved, progress checked on bounded schedules |
 | Multi-B-tree lock ordering in a multi-database connection | `src/btmutex.c:sqlite3BtreeEnterAll` | [`mutex/btree_order.dg`](mutex/btree_order.dg) | check/test/audit strong, 4/4 mutations closed |
 | Global initialization/shutdown and recursive master mutex lifecycle | `src/main.c:sqlite3_initialize`, `src/main.c:sqlite3_shutdown`, `src/mutex*.c` | [`mutex/global.dg`](mutex/global.dg) | check passes; 6 expectations pass; audit strong, 24/24 mutations closed |
 | Recursive mutex owner depth and try-lock exclusion | `src/mutex_unix.c:pthreadMutexTry/Leave`, `src/mutex_w32.c:winMutexTry/Leave`, `src/mutex.c` | [`mutex/recursive_contract.dg`](mutex/recursive_contract.dg) | check passes; 6 expectations pass; audit strong, 74/74 mutations closed; 2 scheduler-barrier accepts |
@@ -49,7 +50,7 @@ Run every checked model together with `danger/verify-models.sh`. Set
 the current language features.
 
 The latest full suite run used Danger `ab096c460cab5c558e6a755e0379b982ae5dc9bb`.
-All 32 current `.dg` models passed `check`, `test`, and strong mutation audit.
+All 33 current `.dg` models passed `check`, `test`, and strong mutation audit.
 
 ## Remaining concurrency surfaces
 

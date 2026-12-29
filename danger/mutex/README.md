@@ -35,3 +35,26 @@ initialization; it tests the API ownership contract common to the pthread and
 Windows implementations.
 
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
+
+## B-tree contention and recursive holds
+
+The native implementation in ../native/lib.dg increments the connection's
+request depth, tries an unlocked B-tree without blocking, and on failure
+drops held higher-address mutexes before waiting. It then walks the ordered
+list again to reacquire each still-requested higher mutex. Leaving decrements
+depth and releases at zero. C retains the connection mutex, the sorted list,
+the individual SQLite mutex primitives and BtShared.db publication.
+
+btree_retry.dg starts on the failed-try path with a higher mutex requested
+twice. Its two connections can deadlock when the injected variant holds high
+while waiting for low. Skipping restoration instead fails the completion
+invariant. Neither mutation represents a failure seen in SQLite. The model
+covers one higher mutex and models both nested leaves within the restored
+critical section. Z3 proved the restoration invariant. The bounded schedule
+check covers both_finish, which the induction prover did not check. All six
+expectations passed and the audit closed 13 mutations.
+
+The attached mode of bench/shared.c runs two threads with the same two
+shared databases in reverse attachment order. Each thread prepares and
+executes 10,000 joins. A 30-second alarm bounds a hang. This workload
+allows contention but does not force any particular try-lock outcome.

@@ -1,0 +1,45 @@
+// Force the contended branch of btreeLockCarefully. The connection
+// already wants high recursively. A failed try leaves its depth intact.
+variant keep_high;
+variant skip_restore;
+
+shared low: Mutex<bool> = false;
+shared high: Mutex<bool> = false;
+
+proc ascending {
+    lock a = low {
+        lock b = high {
+            *a = true;
+            *b = true;
+        }
+    }
+}
+
+proc reverse {
+    let mut depth: u8 = 2;
+    let mut restored: bool = false;
+    lock b = high {
+        if keep_high {
+            lock a = low {
+                *a = true;
+            }
+        }
+    }
+    lock a = low {
+        if !skip_restore && depth > 0 {
+            lock b = high {
+                restored = true;
+                *b = true;
+                depth -= 1;
+                *a = true;
+                depth -= 1;
+            }
+        }
+    }
+}
+
+invariant restore_before_return: !reverse[0].done() || (reverse[0].restored && reverse[0].depth == 0);
+property both_finish: always eventually ascending[0].done() && reverse[0].done();
+expect [] => pass;
+expect [keep_high] => deadlock;
+expect [skip_restore] => violates restore_before_return;

@@ -49,8 +49,30 @@ static void SQLITE_NOINLINE unlockBtreeMutex(Btree *p){
   p->locked = 0;
 }
 
-/* Forward reference */
+#ifdef SQLITE_DANGER
+extern void danger_bt_enter(Btree*, int*, int);
+extern void danger_bt_leave(Btree*, int*);
+int danger_bt_try(Btree *p){
+  int rc = sqlite3_mutex_try(p->pBt->mutex);
+  if( rc==SQLITE_OK ){
+    p->pBt->db = p->db;
+    p->locked = 1;
+  }
+  return rc;
+}
+Btree *danger_bt_next(Btree *p){
+  assert( p->sharable );
+  assert( p->pNext==0 || p->pNext->pBt>p->pBt );
+  assert( !p->locked || p->wantToLock>0 );
+  return p->pNext;
+}
+int danger_bt_held(Btree *p){ return p->locked; }
+int danger_bt_wanted(Btree *p){ return p->wantToLock; }
+void danger_bt_lock(Btree *p){ lockBtreeMutex(p); }
+void danger_bt_unlock(Btree *p){ unlockBtreeMutex(p); }
+#else
 static void SQLITE_NOINLINE btreeLockCarefully(Btree *p);
+#endif
 
 /*
 ** Enter a mutex on the given BTree object.
@@ -91,10 +113,16 @@ void sqlite3BtreeEnter(Btree *p){
   assert( (p->locked==0 && p->sharable) || p->pBt->db==p->db );
 
   if( !p->sharable ) return;
+#ifdef SQLITE_DANGER
+  danger_bt_enter(p, &p->wantToLock, p->locked);
+#else
   p->wantToLock++;
   if( p->locked ) return;
   btreeLockCarefully(p);
+#endif
 }
+
+#ifndef SQLITE_DANGER
 
 /* This is a helper function for sqlite3BtreeLock(). By moving
 ** complex, but seldom used logic, out of sqlite3BtreeLock() and
@@ -137,6 +165,8 @@ static void SQLITE_NOINLINE btreeLockCarefully(Btree *p){
 }
 
 
+#endif
+
 /*
 ** Exit the recursive mutex on a Btree.
 */
@@ -144,10 +174,14 @@ void sqlite3BtreeLeave(Btree *p){
   assert( sqlite3_mutex_held(p->db->mutex) );
   if( p->sharable ){
     assert( p->wantToLock>0 );
+#ifdef SQLITE_DANGER
+    danger_bt_leave(p, &p->wantToLock);
+#else
     p->wantToLock--;
     if( p->wantToLock==0 ){
       unlockBtreeMutex(p);
     }
+#endif
   }
 }
 
