@@ -1,0 +1,83 @@
+// Reduced from sqlite3_unlock_notify() and sqlite3ConnectionUnlocked()
+// in src/notify.c. The process-wide main mutex protects wait-edge
+// registration. Waiters using one callback receive one batched notification
+// when their blocker releases. A registration is rejected if following the
+// blocker links reaches the requesting connection.
+
+variant skip_cycle_check;
+variant drop_callback_batch;
+
+struct NotifyState {
+    waiter_registered: [bool; 2],
+    blocker: [u8; 3],
+    waiting: [bool; 3],
+    cycle: bool,
+    callback_batches: u8,
+    callback_args: u8,
+}
+shared registered0: bool = false;
+shared registered1: bool = false;
+shared cycle_rejected: bool = false;
+shared callback_delivered: bool = false;
+shared owner_released: bool = false;
+
+shared state: Mutex<NotifyState> = NotifyState {
+    waiter_registered: [false; 2],
+    blocker: [0; 3],
+    waiting: [false; 3],
+    cycle: false,
+    callback_batches: 0,
+    callback_args: 0,
+};
+
+proc Waiter[i in 0..2] {
+    let id: usize = i + 1;
+    lock graph = state {
+        graph.waiter_registered[i] = true;
+        graph.blocker[id] = 0;
+        graph.waiting[id] = true;
+    }
+    if i == 0 { store registered0 = true; } else { store registered1 = true; }
+    let woke = load callback_delivered until |v| v;
+}
+
+proc RegisterCycle {
+    let ready = load registered0 until |v| v;
+    let ready = load registered1 until |v| v;
+    lock graph = state {
+        if skip_cycle_check {
+            graph.blocker[0] = 1;
+            graph.waiting[0] = true;
+            graph.cycle = true;
+        }
+    }
+    if !skip_cycle_check { store cycle_rejected = true; }
+}
+
+proc Owner {
+    let checked = load cycle_rejected until |v| v;
+    lock graph = state {
+        if !drop_callback_batch {
+            graph.callback_batches += 1;
+            graph.callback_args = 2;
+        }
+    }
+    if !drop_callback_batch { store callback_delivered = true; }
+    store owner_released = true;
+}
+
+invariant wait_graph_is_acyclic: !state.cycle;
+invariant cycle_check_waits_for_registrations: !RegisterCycle[0].done() || (registered0 && registered1 && state.waiter_registered[0] && state.waiter_registered[1]);
+invariant owner_waits_for_cycle_check: !Owner[0].done() || cycle_rejected;
+invariant waiter_one_edge_is_registered: !registered0 || (state.waiter_registered[0] && state.waiting[1]);
+invariant waiter_two_edge_is_registered: !registered1 || (state.waiter_registered[1] && state.waiting[2]);
+invariant rejected_cycle_has_no_edge: !cycle_rejected || !state.waiting[0];
+invariant callback_is_batched_once: state.callback_batches <= 1;
+invariant callback_delivers_both_waiters: !callback_delivered || (state.callback_batches == 1 && state.callback_args == 2);
+invariant owner_releases_after_callback: !owner_released || callback_delivered;
+invariant completed_waiters_were_notified: !(Waiter[0].done() && Waiter[1].done()) || callback_delivered;
+invariant completed_owner_is_recorded: !Owner[0].done() || owner_released;
+
+expect [] => pass;
+expect [skip_cycle_check] => violates wait_graph_is_acyclic;
+expect [drop_callback_batch] => violates owner_releases_after_callback;
