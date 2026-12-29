@@ -1,0 +1,66 @@
+// Pager phase names from src/pager.c. This checks transaction phase order
+// within one pager. File locking and simultaneous access live in danger/vfs.
+
+param WRITES: u64 = 1_000;
+model { WRITES = 2; }
+variant skip_cache_phase;
+variant commit_before_database_write;
+
+const OPEN: u8 = 0;
+const READER: u8 = 1;
+const WRITER_LOCKED: u8 = 2;
+const WRITER_CACHEMOD: u8 = 3;
+const WRITER_DBMOD: u8 = 4;
+const WRITER_FINISHED: u8 = 5;
+const ERROR: u8 = 6;
+
+struct Pager {
+    phase: u8,
+    dirty_pages: u64,
+    database_pages: u64,
+    committed_pages: u64,
+    invalid_commit: bool,
+    db_write_without_cache: bool,
+}
+shared pager: Mutex<Pager> = Pager {
+    phase: READER, dirty_pages: 0, database_pages: 0, committed_pages: 0,
+    invalid_commit: false, db_write_without_cache: false,
+};
+
+proc connection {
+    for step in 0..WRITES {
+        lock page = pager {
+            assert!(page.phase == READER, "transaction begins outside READER");
+            page.phase = WRITER_LOCKED;
+            if !skip_cache_phase {
+                page.phase = WRITER_CACHEMOD;
+            }
+            page.dirty_pages += 1;
+            if page.phase != WRITER_CACHEMOD {
+                page.db_write_without_cache = true;
+            }
+            if commit_before_database_write {
+                page.committed_pages = page.dirty_pages;
+                if page.committed_pages > page.database_pages {
+                    page.invalid_commit = true;
+                }
+            }
+            page.phase = WRITER_DBMOD;
+            page.database_pages = page.dirty_pages;
+            if !commit_before_database_write {
+                page.committed_pages = page.database_pages;
+            }
+            page.phase = WRITER_FINISHED;
+            page.phase = READER; // commit phase two releases the write transaction
+        }
+    }
+}
+
+invariant phase_is_known: pager.phase == OPEN || pager.phase == READER || pager.phase == WRITER_LOCKED || pager.phase == WRITER_CACHEMOD || pager.phase == WRITER_DBMOD || pager.phase == WRITER_FINISHED || pager.phase == ERROR;
+invariant write_requires_cachemod: !pager.db_write_without_cache;
+invariant commit_follows_database_write: !pager.invalid_commit;
+invariant committed_page_count_is_durable: pager.committed_pages <= pager.database_pages;
+
+expect [] => pass;
+expect [skip_cache_phase] => violates write_requires_cachemod;
+expect [commit_before_database_write] => violates commit_follows_database_write;
