@@ -1,0 +1,59 @@
+// The automatic-extension count is written while STATIC_MAIN is held in
+// sqlite3_auto_extension(), sqlite3_cancel_auto_extension(), and
+// sqlite3_reset_auto_extension(). sqlite3AutoLoadExtensions() has a fast-path
+// read of nExt before acquiring STATIC_MAIN.
+// Source: src/loadext.c; called by openDatabase() in src/main.c.
+
+variant source_unlocked_empty_fastpath;
+variant unlock_registration_update;
+
+shared static_main: Mutex<bool> = false;
+shared n_ext: Atomic<u8> = 0;
+shared read_phase: Atomic<u8> = 0; // 0 idle, 1 reading nExt, 2 read finished
+shared registration_phase: Atomic<u8> = 0; // 0 idle, 1 mutating nExt, 2 mutation finished
+shared write_without_static_main: Atomic<bool> = false;
+
+proc OpenDatabase {
+    if source_unlocked_empty_fastpath {
+        // Source-shaped path: the nExt==0 check occurs before the lock.
+        store read_phase = 1;
+        let observed = load n_ext;
+        store read_phase = observed + 2;
+    } else {
+        // Checked access contract: observe nExt under STATIC_MAIN, the mutex
+        // that serializes registration, cancellation, and reset.
+        lock main = static_main {
+            store read_phase = 1;
+            let observed = load n_ext;
+            store read_phase = observed + 2;
+        }
+    }
+}
+
+proc RegisterExtension {
+    if unlock_registration_update {
+        store write_without_static_main = true;
+        store registration_phase = 1;
+        store n_ext = 1;
+        store registration_phase = 2;
+    } else {
+        lock main = static_main {
+            store registration_phase = 1;
+            store n_ext = 1;
+            store registration_phase = 2;
+        }
+    }
+}
+
+invariant registry_count_accesses_are_serialized: !(read_phase == 1 && registration_phase == 1);
+invariant registration_writes_use_static_main: !write_without_static_main;
+invariant open_count_read_finishes: !OpenDatabase[0].done() || read_phase == 2 || read_phase == 3;
+invariant registration_write_finishes: !RegisterExtension[0].done() || registration_phase == 2;
+invariant published_count_has_write_phase: n_ext == 0 || registration_phase == 1 || registration_phase == 2;
+invariant completed_registration_is_published: registration_phase != 2 || n_ext == 1;
+invariant observed_extension_count_is_bounded: read_phase != 3 || n_ext == 1;
+invariant one_extension_is_registered: n_ext <= 1;
+
+expect [] => pass;
+expect [source_unlocked_empty_fastpath] => violates registry_count_accesses_are_serialized;
+expect [unlock_registration_update] => violates registration_writes_use_static_main;
