@@ -1,0 +1,80 @@
+// SQLite's serialized connection mode holds db->mutex across API entry.
+// sqlite3_db_mutex() exposes the same recursive mutex for explicit callers.
+// The NOMUTEX mutant represents two threads concurrently using one connection.
+// Sources: src/main.c:sqlite3_db_mutex and src/vdbeapi.c:sqlite3_step.
+
+variant nomutex_connection;
+variant close_while_api_runs;
+
+shared connection: Mutex<bool> = false;
+shared inflight: u8 = 0;
+shared closed: bool = false;
+shared work: u8 = 0;
+shared close_done: bool = false;
+shared reentries: u8 = 0;
+shared recursive_depth: u8 = 0;
+shared misuse: bool = false;
+
+proc Api[i in 0..2] {
+    if !nomutex_connection {
+        lock db = connection {
+            fetch inflight += 1;
+            if i == 0 {
+                // The callback re-enters on this thread. Represent recursive
+                // acquisition depth explicitly because the model lock rejects
+                // nested acquisition.
+                fetch recursive_depth += 1;
+                fetch reentries += 1;
+                fetch recursive_depth -= 1;
+            }
+            if !load closed {
+                fetch work += 1;
+            }
+            fetch inflight -= 1;
+        }
+    } else {
+        fetch inflight += 1;
+        if i == 0 {
+            fetch recursive_depth += 1;
+            fetch reentries += 1;
+            fetch recursive_depth -= 1;
+        }
+        if !load closed {
+            fetch work += 1;
+        }
+        fetch inflight -= 1;
+    }
+}
+
+proc Close {
+    if close_while_api_runs {
+        store closed = true;
+        if load inflight > 0 {
+            store misuse = true;
+        }
+    } else {
+        lock db = connection {
+            if load inflight == 0 {
+                store closed = true;
+                if load inflight > 0 {
+                    store misuse = true;
+                }
+            }
+        }
+    }
+    store close_done = true;
+}
+
+invariant one_api_call_per_connection: inflight <= 1;
+invariant close_never_overlaps_api: !misuse;
+invariant callback_reentry_stays_within_one_owner: recursive_depth <= 1;
+invariant callback_reentry_balances_at_return: !Api[0].done() || recursive_depth == 0;
+invariant completed_api_is_accounted: !Api[0].done() || work > 0 || closed;
+invariant close_returns_closed: !Close[0].done() || closed;
+invariant callback_reentry_is_recorded: !Api[0].done() || reentries == 1;
+invariant closed_connection_rejects_new_work: !(inflight == 1 && closed && work == 2);
+invariant completed_close_is_recorded: !(Api[0].done() && Api[1].done() && Close[0].done()) || close_done;
+
+expect [] => pass;
+expect [nomutex_connection] => violates one_api_call_per_connection;
+expect [close_while_api_runs] => violates close_never_overlaps_api;
