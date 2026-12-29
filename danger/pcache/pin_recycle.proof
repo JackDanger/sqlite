@@ -1,0 +1,54 @@
+// Helper facts for pin_recycle.dg, written by `danger prove pin_recycle.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof pinned_page_is_resident {
+    fact resident;
+    fact !Client.at("store in_use = true") || pinned;
+    fact !(Client.at("lock cache = group", 2) || Client.at("load resident") || Client.at("store in_use = false")) || released;
+    fact !(Client.at("store use_after_reclaim = true") || Reclaimer.at("store resident = false") || group);
+    fact !Client.at("store pinned = false") || !in_use;
+    fact !(Reclaimer.at("start") || Reclaimer.at("let entered = load in_use until | value | value") || Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || !released;
+    fact !(Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || in_use;
+}
+
+proof active_use_is_resident {
+    fact resident;
+    fact !Client.at("store in_use = true") || pinned;
+    fact !(Client.at("lock cache = group", 2) || Client.at("load resident") || Client.at("store in_use = false")) || released;
+    fact !(Client.at("store use_after_reclaim = true") || Reclaimer.at("store resident = false"));
+    fact !Client.at("store pinned = false") || !in_use;
+    fact !(Reclaimer.at("start") || Reclaimer.at("let entered = load in_use until | value | value") || Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || !released;
+    fact !(Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || in_use;
+}
+
+proof no_use_after_reclaim {
+    fact resident;
+    fact !Client.at("store in_use = true") || pinned;
+    fact !(Client.at("lock cache = group", 2) || Client.at("load resident") || Client.at("store in_use = false")) || released;
+    fact !(Client.at("store use_after_reclaim = true") || Reclaimer.at("store resident = false"));
+    fact !Client.at("store pinned = false") || !in_use;
+    fact !(Reclaimer.at("start") || Reclaimer.at("let entered = load in_use until | value | value") || Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || !released;
+    fact !(Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || in_use;
+}
+
+proof active_use_stays_pinned {
+    fact resident;
+    fact !Client.at("store in_use = true") || pinned;
+    fact !(Client.at("lock cache = group", 2) || Client.at("load resident") || Client.at("store in_use = false")) || released;
+    fact !(Client.at("store use_after_reclaim = true") || Reclaimer.at("store resident = false"));
+    fact !Client.at("store pinned = false") || !in_use;
+    fact !(Reclaimer.at("start") || Reclaimer.at("let entered = load in_use until | value | value") || Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || !released;
+    fact !(Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || in_use;
+}
+
+proof finished_client_releases_page {
+    fact resident;
+    fact !Client.at("store in_use = true") || pinned;
+    fact !(Client.at("lock cache = group", 2) || Client.at("load resident") || Client.at("store in_use = false")) || released;
+    fact !(Client.at("store use_after_reclaim = true") || Reclaimer.at("store resident = false"));
+    fact !Client.at("store pinned = false") || !in_use;
+    fact !(Reclaimer.at("start") || Reclaimer.at("let entered = load in_use until | value | value") || Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || !released;
+    fact !(Reclaimer.at("lock cache = group") || Reclaimer.at("load pinned")) || in_use;
+}

@@ -366,3 +366,46 @@ pub unsafe extern "C" fn danger_backup_refresh(mut item: *mut Backup, page: u32,
         item = (*item).next;
     }
 }
+
+// PgHdr1 links are protected by the owning PGroup mutex. The sentinel
+// belongs to the group, but the recyclable count belongs to each cache.
+#[repr(C)]
+pub struct PageHeader {
+    bulk: u16,
+    anchor: u16,
+    key: u32,
+    buffer: *mut c_void,
+    extra: *mut c_void,
+    hash_next: *mut PageHeader,
+    cache: *mut c_void,
+    next: *mut PageHeader,
+    prev: *mut PageHeader,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_pin(page: *mut PageHeader, count: *mut u32) {
+    let next = (*page).next;
+    let prev = (*page).prev;
+    (*prev).next = next;
+    (*next).prev = prev;
+    (*page).next = std::ptr::null_mut();
+    *count -= 1;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_unpin(page: *mut PageHeader, anchor: *mut PageHeader, count: *mut u32) {
+    let first = (*anchor).next;
+    (*page).prev = anchor;
+    (*page).next = first;
+    (*first).prev = page;
+    (*anchor).next = page;
+    *count += 1;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_unhash(page: *mut PageHeader, mut link: *mut *mut PageHeader, count: *mut u32) {
+    // The caller supplies the bucket containing this resident page.
+    while *link != page { link = &raw mut (**link).hash_next; }
+    *link = (*page).hash_next;
+    *count -= 1;
+}

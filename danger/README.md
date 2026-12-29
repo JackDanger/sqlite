@@ -3,7 +3,7 @@
 The checkout contains the complete SQLite upstream source at commit
 `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`. The `.dg` files below are
 executable concurrency models of selected protocols. The optional [native build](native/lib.dg) replaces the automatic extension
-lookup, registration, cancellation and reset critical sections in SQLite. It also runs 64-bit global status updates and snapshots in Danger. Danger manages B-tree mutex recursion and ordering, the shared-cache table lock list and Unix WAL slot transitions. Danger also manages online backup list updates and restart callbacks. The remaining SQL engine runs in C.
+lookup, registration, cancellation and reset critical sections in SQLite. It also runs 64-bit global status updates and snapshots in Danger. Danger manages B-tree mutex recursion and ordering, the shared-cache table lock list and Unix WAL slot transitions. Danger also manages online backup list updates and restart callbacks. Page pin, unpin and hash removal also run in Danger. The remaining SQL engine runs in C.
 Run `bench/build-native.sh /tmp/sqlite-pair --functional` to build both configurations.
 Omit `--functional` for the release MIR and LLVM build on arm64 macOS. The registry model
 checks an abstraction and does not prove the FFI implementation.

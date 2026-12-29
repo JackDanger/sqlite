@@ -21,26 +21,30 @@ test -s "$archive"
 cd "$out"
 "$root/configure" --disable-shared >configure.log
 make -j4 sqlite3.c >build.log
+cache_flags=
+if [ "${SQLITE_DANGER_UNIFIED_CACHE:-0}" = 1 ]; then
+  cache_flags=-DSQLITE_ENABLE_MEMORY_MANAGEMENT
+fi
 for variant in upstream danger; do
   set --
   if [ "$variant" = danger ]; then
     set -- -DSQLITE_DANGER "$archive"
   fi
-  cc $lto -O2 -I. -c sqlite3.c ${1:-} -o "$variant.o"
-  for src in "$root/bench/backup.c" "$root/bench/wal.c" "$root/test/speedtest1.c" "$root/bench/opens.c" "$root/bench/status.c" "$root/bench/shared.c"; do
+  cc $lto $cache_flags -O2 -I. -c sqlite3.c ${1:-} -o "$variant.o"
+  for src in "$root/bench/cache.c" "$root/bench/backup.c" "$root/bench/wal.c" "$root/test/speedtest1.c" "$root/bench/opens.c" "$root/bench/status.c" "$root/bench/shared.c"; do
     cc $lto -O2 -I. "$src" "$variant.o" "$@" -lm -lpthread -o "$variant-$(basename "$src" .c)"
   done
 done
-for executable in danger-backup danger-wal danger-shared danger-status danger-opens danger-speedtest1; do
+for executable in danger-cache danger-backup danger-wal danger-shared danger-status danger-opens danger-speedtest1; do
   # LTO may eliminate every call by inlining. Check exports before linking.
   inspect=$executable
   if [ -n "$lto" ]; then inspect=$archive; fi
   nm "$inspect" > "$executable.symbols"
-  for symbol in backup_link backup_refresh bt_all bt_enter bt_leave shm conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
+  for symbol in pin unpin unhash backup_link backup_refresh bt_all bt_enter bt_leave shm conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
     grep -Eq " T _?danger_${symbol}$" "$executable.symbols" || exit 1
   done
 done
 ./danger-opens
 ./danger-opens mixed
 if [ "${functional}" = yes ]; then exit 0; fi
-shasum -a 256 upstream-backup danger-backup upstream-wal danger-wal upstream-shared danger-shared upstream-status danger-status upstream-opens danger-opens upstream-speedtest1 danger-speedtest1 > llvm-release.ready
+shasum -a 256 upstream-cache danger-cache upstream-backup danger-backup upstream-wal danger-wal upstream-shared danger-shared upstream-status danger-status upstream-opens danger-opens upstream-speedtest1 danger-speedtest1 > llvm-release.ready

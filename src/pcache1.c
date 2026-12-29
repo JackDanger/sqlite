@@ -604,12 +604,26 @@ static void pcache1ResizeHash(PCache1 *p){
 **
 ** The PGroup mutex must be held when this function is called.
 */
+#ifdef SQLITE_DANGER
+#include <stddef.h>
+_Static_assert(offsetof(PgHdr1,pNext)==24 && offsetof(PgHdr1,pLruNext)==40
+    && offsetof(PgHdr1,pLruPrev)==48 && sizeof(unsigned)==4,
+    "Danger requires the arm64 PgHdr1 layout");
+extern void danger_pin(PgHdr1*, unsigned*);
+extern void danger_unpin(PgHdr1*, PgHdr1*, unsigned*);
+extern void danger_unhash(PgHdr1*, PgHdr1**, unsigned*);
+#endif
 static sqlite3_pcache_page *pcache1PinPage(PgHdr1 *pPage){
   assert( pPage!=0 );
   assert( PAGE_IS_UNPINNED(pPage) );
   assert( pPage->pLruNext );
   assert( pPage->pLruPrev );
   assert( sqlite3_mutex_held(pPage->pCache->pGroup->mutex) );
+#ifdef SQLITE_DANGER
+  assert( pPage->isAnchor==0 );
+  assert( pPage->pCache->pGroup->lru.isAnchor==1 );
+  danger_pin(pPage, &pPage->pCache->nRecyclable);
+#else
   pPage->pLruPrev->pLruNext = pPage->pLruNext;
   pPage->pLruNext->pLruPrev = pPage->pLruPrev;
   pPage->pLruNext = 0;
@@ -618,6 +632,7 @@ static sqlite3_pcache_page *pcache1PinPage(PgHdr1 *pPage){
   assert( pPage->isAnchor==0 );
   assert( pPage->pCache->pGroup->lru.isAnchor==1 );
   pPage->pCache->nRecyclable--;
+#endif
   return &pPage->page;
 }
 
@@ -632,15 +647,21 @@ static sqlite3_pcache_page *pcache1PinPage(PgHdr1 *pPage){
 static void pcache1RemoveFromHash(PgHdr1 *pPage, int freeFlag){
   unsigned int h;
   PCache1 *pCache = pPage->pCache;
+#ifndef SQLITE_DANGER
   PgHdr1 **pp;
+#endif
 
   assert( sqlite3_mutex_held(pCache->pGroup->mutex) );
   assert( pCache->nHash>0 && (pCache->nHash & (pCache->nHash-1))==0 );
   h = pPage->iKey & (pCache->nHash-1);
+#ifdef SQLITE_DANGER
+  danger_unhash(pPage, &pCache->apHash[h], &pCache->nPage);
+#else
   for(pp=&pCache->apHash[h]; (*pp)!=pPage; pp=&(*pp)->pNext);
   *pp = (*pp)->pNext;
 
   pCache->nPage--;
+#endif
   if( freeFlag ) pcache1FreePage(pPage);
 }
 
@@ -1138,11 +1159,15 @@ static void pcache1Unpin(
     pcache1RemoveFromHash(pPage, 1);
   }else{
     /* Add the page to the PGroup LRU list. */
+#ifdef SQLITE_DANGER
+    danger_unpin(pPage, &pGroup->lru, &pCache->nRecyclable);
+#else
     PgHdr1 **ppFirst = &pGroup->lru.pLruNext;
     pPage->pLruPrev = &pGroup->lru;
     (pPage->pLruNext = *ppFirst)->pLruPrev = pPage;
     *ppFirst = pPage;
     pCache->nRecyclable++;
+#endif
   }
 
   pcache1LeaveMutex(pCache->pGroup);

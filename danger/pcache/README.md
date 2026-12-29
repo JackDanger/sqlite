@@ -12,3 +12,16 @@ limits, hash/LRU pointer consistency, allocator failures, and actual page
 contents or disk I/O.
 
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
+
+## Native page links
+
+Under SQLITE_DANGER, the arm64 implementation in ../native/lib.dg unlinks
+pages from the circular LRU on pin, reinserts unpinned pages at the front,
+and removes recycled pages from their hash bucket. SQLite retains the group
+mutex, eviction policy, memory allocation and ownership transfer. The
+recyclable count belongs to the page's current cache, even when the LRU
+anchor belongs to a group shared by several connections.
+
+Z3 5.5.0 settled the single-page model's claims. This proof does not cover
+the pointer layout, chain membership, counter arithmetic or cross-cache
+ownership. The native build checks the offsets it uses in PgHdr1.

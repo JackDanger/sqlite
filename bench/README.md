@@ -218,3 +218,17 @@ A separate B-tree experiment skipped try-lock when there was no higher
 lock or only one unlocked successor. Across 24 balanced rounds reverse
 attachments took 48.63 ms versus 48.81 ms before and 44.72 ms upstream.
 The experiment was discarded.
+
+## Unified page cache
+
+Set SQLITE_DANGER_UNIFIED_CACHE=1 and SQLITE_DANGER_LTO=1 for both
+builds. SQLITE_ENABLE_MEMORY_MANAGEMENT gives all connections one PGroup.
+Four read-only connections each perform 32 scans with eight cache pages,
+memory mapping disabled, and periodic release of unused pages. Each reader
+checks the aggregate values and at least 32,000 cache misses.
+
+On M1 Pro the first 12 alternating pairs took 93.01 ms upstream and
+97.91 ms with Danger at the median. A further 32 alternating pairs gave
+92.97 and 93.81 ms respectively. Danger won 17 of those 32 pairs, so
+the initial 5.3% slowdown was not stable. Both builds passed every scan.
+The timings include creating the temporary database and closing it.
