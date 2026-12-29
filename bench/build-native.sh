@@ -40,7 +40,7 @@ for executable in danger-sort danger-notify danger-cache danger-backup danger-wa
   inspect=$executable
   if [ -n "$lto" ]; then inspect=$archive; fi
   nm "$inspect" > "$executable.symbols"
-  for symbol in start_worker join_worker join_all wait_list wait_cycle wait_finish pin unpin unhash backup_link backup_refresh bt_all bt_enter bt_leave shm conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
+  for symbol in merge_swap start_worker join_worker join_all wait_list wait_cycle wait_finish pin unpin unhash backup_link backup_refresh bt_all bt_enter bt_leave shm conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
     grep -Eq " T _?danger_${symbol}$" "$executable.symbols" || exit 1
   done
 done

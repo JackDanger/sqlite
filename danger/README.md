@@ -63,6 +63,12 @@ reviewed yet.
 
 ## Possible SQLite bugs
 
+**Sorter data race reported by ThreadSanitizer.** The original C worker
+reads typeMask concurrently with the writer in src/vdbesort.c. The
+separate bDone scheduling hint is an unconfirmed candidate. See the
+[sorter notes](sorter/README.md) for reproduction, scope and mitigation.
+
+
 All failures in completed models are deliberate mutations. The
 **unconfirmed possible concurrency bug** in `src/loadext.c` now has a bounded
 model: `sqlite3AutoLoadExtensions()` reads `wsdAutoext.nExt` before locking,

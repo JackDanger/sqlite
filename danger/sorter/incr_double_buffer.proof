@@ -1,0 +1,63 @@
+// Helper facts for incr_double_buffer.dg, written by `danger prove incr_double_buffer.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof reader_sees_complete_chunks {
+    fact !(refill_worker.at("store chunks[0] = 29") || refill_worker.at("store eof = true"));
+    fact !(reader.at("store request = true") || reader.at("store read_done = true")) || observed >= 1;
+    fact !(reader.at("let second = load chunks[1]") || reader.at("store active = 1")) || ready;
+    fact chunks[0] == 11;
+    fact observed == 0 || observed >= 11;
+    fact observed == 29 || observed <= 11;
+    fact reader.second == 0 || reader.second == 29;
+    fact !reader.at("store observed = first") || reader.first == 11;
+    fact !reader.at("store read_done = true") || observed != 11;
+    fact chunks[1] == 0 || chunks[1] == 29;
+    fact !(refill_worker.at("start") || refill_worker.at("let started = load request until | v | v") || refill_worker.at("store chunks[1] = 29")) || !ready;
+    fact !reader.at("store observed = second") || reader.second >= 1;
+    fact !(refill_worker.done() || refill_worker.at("store ready = true")) || chunks[1] >= 1;
+}
+
+proof reader_swaps_after_refill {
+    fact !(refill_worker.at("store chunks[0] = 29") || refill_worker.at("store eof = true"));
+    fact !(reader.at("store read_done = true") || reader.at("store observed = second") || reader.at("let second = load chunks[1]")) || active == 1;
+    fact !(reader.at("store read_done = true") || reader.at("store observed = second") || reader.at("let second = load chunks[1]") || reader.at("store active = 1")) || ready;
+    fact !(refill_worker.at("start") || refill_worker.at("let started = load request until | v | v") || refill_worker.at("store chunks[1] = 29")) || !ready;
+}
+
+proof reader_does_not_consume_empty_chunk {
+    fact !(refill_worker.at("store chunks[0] = 29") || refill_worker.at("store eof = true"));
+    fact !(reader.at("store request = true") || reader.at("store read_done = true")) || observed >= 1;
+    fact !(reader.at("let second = load chunks[1]") || reader.at("store active = 1")) || ready;
+    fact chunks[0] == 11;
+    fact !reader.at("store observed = first") || reader.first == 11;
+    fact !(refill_worker.at("start") || refill_worker.at("let started = load request until | v | v") || refill_worker.at("store chunks[1] = 29")) || !ready;
+    fact !reader.at("store observed = second") || reader.second >= 1;
+    fact !(refill_worker.done() || refill_worker.at("store ready = true")) || chunks[1] >= 1;
+}
+
+proof completion_publishes_chunk {
+    fact !(refill_worker.at("store chunks[0] = 29") || refill_worker.at("store eof = true"));
+    fact !(reader.at("store request = true") || reader.at("store read_done = true")) || observed >= 1;
+    fact !(reader.at("let second = load chunks[1]") || reader.at("store active = 1")) || ready;
+    fact chunks[0] == 11;
+    fact observed == 0 || observed >= 11;
+    fact observed == 29 || observed <= 11;
+    fact reader.second == 0 || reader.second == 29;
+    fact !reader.at("store observed = first") || reader.first == 11;
+    fact !reader.at("store read_done = true") || observed != 11;
+    fact chunks[1] == 0 || chunks[1] == 29;
+    fact !(refill_worker.at("start") || refill_worker.at("let started = load request until | v | v") || refill_worker.at("store chunks[1] = 29")) || !ready;
+    fact !(reader.at("store observed = first") || reader.at("let first = load chunks[0]") || reader.at("start")) || !read_done;
+    fact !reader.at("store observed = second") || reader.second >= 1;
+    fact !(refill_worker.done() || refill_worker.at("store ready = true")) || chunks[1] >= 1;
+}
+
+proof workers_finish_after_consumption {
+    fact !reader.done() || read_done;
+}
+
+proof eof_follows_refill {
+    fact !refill_worker.at("store eof = true");
+}

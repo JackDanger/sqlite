@@ -510,3 +510,31 @@ pub unsafe extern "C" fn danger_join_all(sorter: *mut c_void, mut count: i32, mu
     }
     rc
 }
+
+// The worker owns files[1] until join succeeds. A completion hint alone
+// never authorizes reading either the file descriptor or its final offset.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SortFile {
+    fd: *mut c_void,
+    end: i64,
+}
+unsafe extern "C" {
+    fn danger_merge_join(merger: *mut c_void) -> i32;
+    fn danger_merge_refill(merger: *mut c_void) -> i32;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_merge_swap(
+    merger: *mut c_void, files: *mut SortFile, start: i64, eof: *mut i32,
+) -> i32 {
+    let rc = danger_merge_join(merger);
+    if rc != 0 { return rc; }
+    let old = *files;
+    *files = *files.add(1);
+    *files.add(1) = old;
+    if (*files).end == start {
+        *eof = 1;
+        return 0;
+    }
+    danger_merge_refill(merger)
+}

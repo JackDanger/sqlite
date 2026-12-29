@@ -291,6 +291,14 @@ struct MergeEngine {
 ** after the thread has finished are not dire. So we don't worry about
 ** memory barriers and such here.
 */
+#ifdef SQLITE_DANGER
+/* Only a scheduling hint. The actual handoff still requires a join. */
+# define SORT_DONE(p) __atomic_load_n(&(p)->bDone,__ATOMIC_RELAXED)
+# define SORT_MARK(p,v) __atomic_store_n(&(p)->bDone,(v),__ATOMIC_RELAXED)
+#else
+# define SORT_DONE(p) ((p)->bDone)
+# define SORT_MARK(p,v) ((p)->bDone=(v))
+#endif
 typedef int (*SorterCompare)(SortSubtask*,int*,const void*,int,const void*,int);
 struct SortSubtask {
   SQLiteThread *pThread;          /* Background thread, if any */
@@ -1275,15 +1283,15 @@ static int vdbeSorterJoinThread(SortSubtask *pTask){
   int rc = SQLITE_OK;
   if( pTask->pThread ){
 #ifdef SQLITE_DEBUG_SORTER_THREADS
-    int bDone = pTask->bDone;
+    int bDone = SORT_DONE(pTask);
 #endif
     void *pRet = SQLITE_INT_TO_PTR(SQLITE_ERROR);
     vdbeSorterBlockDebug(pTask, !bDone, "enter");
     (void)sqlite3ThreadJoin(pTask->pThread, &pRet);
     vdbeSorterBlockDebug(pTask, !bDone, "exit");
     rc = SQLITE_PTR_TO_INT(pRet);
-    assert( pTask->bDone==1 );
-    pTask->bDone = 0;
+    assert( SORT_DONE(pTask)==1 );
+    SORT_MARK(pTask,0);
     pTask->pThread = 0;
   }
   return rc;
@@ -1297,7 +1305,7 @@ static int vdbeSorterCreateThread(
   void *(*xTask)(void*),          /* Routine to run in a separate thread */
   void *pIn                       /* Argument passed into xTask() */
 ){
-  assert( pTask->pThread==0 && pTask->bDone==0 );
+  assert( pTask->pThread==0 && SORT_DONE(pTask)==0 );
   return sqlite3ThreadCreate(&pTask->pThread, xTask, pIn);
 }
 
@@ -1564,11 +1572,16 @@ static SorterRecord *vdbeSorterMerge(
 ** sorter object passed as the only argument.
 */
 static SorterCompare vdbeSorterGetCompare(VdbeSorter *p){
-  if( p->typeMask & SORTER_TYPE_INTEGER ){
+#ifdef SQLITE_DANGER
+  u8 mask = __atomic_load_n(&p->typeMask,__ATOMIC_RELAXED);
+#else
+  u8 mask = p->typeMask;
+#endif
+  if( mask & SORTER_TYPE_INTEGER ){
     return vdbeSorterCompareInt;
-  }else if( p->typeMask & SORTER_TYPE_TEXT ){
+  }else if( mask & SORTER_TYPE_TEXT ){
     return vdbeSorterCompareText;
-  }else if( p->typeMask & SORTER_TYPE_REAL ){
+  }else if( mask & SORTER_TYPE_REAL ){
     return vdbeSorterCompareReal;
   }
   return vdbeSorterCompare;
@@ -1871,9 +1884,9 @@ static int vdbeMergeEngineStep(
 static void *vdbeSorterFlushThread(void *pCtx){
   SortSubtask *pTask = (SortSubtask*)pCtx;
   int rc;                         /* Return code */
-  assert( pTask->bDone==0 );
+  assert( SORT_DONE(pTask)==0 );
   rc = vdbeSorterListToPMA(pTask, &pTask->list);
-  pTask->bDone = 1;
+  SORT_MARK(pTask,1);
   return SQLITE_INT_TO_PTR(rc);
 }
 #endif /* SQLITE_MAX_WORKER_THREADS>0 */
@@ -1907,7 +1920,7 @@ static int vdbeSorterFlushPMA(VdbeSorter *pSorter){
   for(i=0; i<nWorker; i++){
     int iTest = (pSorter->iPrev + i + 1) % nWorker;
     pTask = &pSorter->aTask[iTest];
-    if( pTask->bDone ){
+    if( SORT_DONE(pTask) ){
       rc = vdbeSorterJoinThread(pTask);
     }
     if( rc!=SQLITE_OK || pTask->pThread==0 ) break;
@@ -1923,7 +1936,7 @@ static int vdbeSorterFlushPMA(VdbeSorter *pSorter){
       void *pCtx;
 
       assert( pTask!=0 );
-      assert( pTask->pThread==0 && pTask->bDone==0 );
+      assert( pTask->pThread==0 && SORT_DONE(pTask)==0 );
       assert( pTask->list.pList==0 );
       assert( pTask->list.aMemory==0 || pSorter->list.aMemory!=0 );
 
@@ -1966,23 +1979,34 @@ int sqlite3VdbeSorterWrite(
 
   assert( pCsr->eCurType==CURTYPE_SORTER );
   pSorter = pCsr->uc.pSorter;
+#ifdef SQLITE_DANGER
+  /* Only the writer narrows the mask. Workers read one atomic snapshot. */
+  u8 mask = __atomic_load_n(&pSorter->typeMask,__ATOMIC_RELAXED);
+# define SORTER_MASK mask
+#else
+# define SORTER_MASK pSorter->typeMask
+#endif
   if( pVal->z[0] & 0x80 ){
-    pSorter->typeMask = 0;
+    SORTER_MASK = 0;
   }else{
     getVarint32NR((const u8*)&pVal->z[1],t);
     if( t>0 && t<10 ){
       if( t==7 ){
-        pSorter->typeMask &= SORTER_TYPE_REAL;
+        SORTER_MASK &= SORTER_TYPE_REAL;
       }else{
-        pSorter->typeMask &= (SORTER_TYPE_INTEGER|SORTER_TYPE_REAL);
+        SORTER_MASK &= (SORTER_TYPE_INTEGER|SORTER_TYPE_REAL);
       }
     }else if( t>10 && (t & 0x01) ){
-      pSorter->typeMask &= SORTER_TYPE_TEXT;
+      SORTER_MASK &= SORTER_TYPE_TEXT;
     }else{
-      pSorter->typeMask = 0;
+      SORTER_MASK = 0;
     }
   }
 
+#ifdef SQLITE_DANGER
+  __atomic_store_n(&pSorter->typeMask,mask,__ATOMIC_RELAXED);
+#endif
+#undef SORTER_MASK
   assert( pSorter );
 
   /* Figure out whether or not the current contents of memory should be
@@ -2117,7 +2141,7 @@ static int vdbeIncrPopulate(IncrMerger *pIncr){
 static void *vdbeIncrPopulateThread(void *pCtx){
   IncrMerger *pIncr = (IncrMerger*)pCtx;
   void *pRet = SQLITE_INT_TO_PTR( vdbeIncrPopulate(pIncr) );
-  pIncr->pTask->bDone = 1;
+  SORT_MARK(pIncr->pTask,1);
   return pRet;
 }
 
@@ -2148,11 +2172,21 @@ static int vdbeIncrBgPopulate(IncrMerger *pIncr){
 **
 ** SQLITE_OK is returned on success, or an SQLite error code otherwise.
 */
+#if defined(SQLITE_DANGER) && SQLITE_MAX_WORKER_THREADS>0
+_Static_assert(sizeof(SorterFile)==16 && offsetof(SorterFile,iEof)==8,
+               "Danger requires arm64 SorterFile layout");
+extern int danger_merge_swap(void*,SorterFile*,i64,int*);
+int danger_merge_join(IncrMerger *p){ return vdbeSorterJoinThread(p->pTask); }
+int danger_merge_refill(IncrMerger *p){ return vdbeIncrBgPopulate(p); }
+#endif
 static int vdbeIncrSwap(IncrMerger *pIncr){
   int rc = SQLITE_OK;
 
 #if SQLITE_MAX_WORKER_THREADS>0
   if( pIncr->bUseThread ){
+#ifdef SQLITE_DANGER
+    rc = danger_merge_swap(pIncr,pIncr->aFile,pIncr->iStartOff,&pIncr->bEof);
+#else
     rc = vdbeSorterJoinThread(pIncr->pTask);
 
     if( rc==SQLITE_OK ){
@@ -2168,6 +2202,7 @@ static int vdbeIncrSwap(IncrMerger *pIncr){
         rc = vdbeIncrBgPopulate(pIncr);
       }
     }
+#endif
   }else
 #endif
   {
@@ -2455,7 +2490,7 @@ static void *vdbePmaReaderBgIncrInit(void *pCtx){
   void *pRet = SQLITE_INT_TO_PTR(
                   vdbePmaReaderIncrMergeInit(pReader,INCRINIT_TASK)
                );
-  pReader->pIncr->pTask->bDone = 1;
+  SORT_MARK(pReader->pIncr->pTask,1);
   return pRet;
 }
 #endif

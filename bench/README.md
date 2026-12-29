@@ -266,3 +266,12 @@ gave these median elapsed times in ms.
 Danger won nine pairs in each mode. The ranges overlapped. The final arm64
 executable contains calls to danger_start_worker, danger_join_worker and
 danger_join_all.
+
+## Merge handoff and atomic sorter hints
+
+After moving the threaded swap to Danger and making the comparator and
+completion hints atomic, 16 alternating release LLVM LTO pairs on M1 Pro
+gave 62.07 ms upstream and 62.80 ms with Danger in normal mode. Forced
+fallback took 90.90 ms on both rounded to two decimals. Danger won six
+pairs per mode. All sorted rows passed. The separate sanitizer finding
+is recorded in [the sorter notes](../danger/sorter/README.md).
