@@ -1465,3 +1465,175 @@ pub unsafe extern "C" fn danger_wal_snapshot_check(
     }
     rc
 }
+
+// POSIX same-process file-lock state machine and deferred close (src/os_unix.c).
+// Matches danger/os_locks/{posix_pending_upgrade,posix_downgrade,posix_close}.dg.
+const LOCK_NONE: u8 = 0;
+const LOCK_SHARED: u8 = 1;
+const LOCK_RESERVED: u8 = 2;
+const LOCK_PENDING: u8 = 3;
+const LOCK_EXCLUSIVE: u8 = 4;
+
+const FCNTL_UNLCK: i32 = 0;
+const FCNTL_RDLCK: i32 = 1;
+const FCNTL_WRLCK: i32 = 2;
+
+const REGION_ALL: i32 = 0;
+const REGION_PENDING: i32 = 1;
+const REGION_PENDING_RESERVED: i32 = 2;
+const REGION_RESERVED: i32 = 3;
+const REGION_SHARED: i32 = 4;
+const REGION_NFS_DOWNGRADE: i32 = 5;
+
+#[repr(C)]
+pub struct UnusedFd {
+    fd: i32,
+    flags: i32,
+    next: *mut UnusedFd,
+}
+
+#[repr(C)]
+pub struct PosixInodeLock {
+    n_shared: i32,
+    n_lock: i32,
+    e_file_lock: u8,
+    b_process_lock: u8,
+    p_unused: *mut UnusedFd,
+}
+
+unsafe extern "C" {
+    fn danger_posix_fcntl(file: *mut c_void, op: i32, region: i32) -> i32;
+    fn danger_posix_shm_sharing(file: *mut c_void) -> i32;
+    fn danger_posix_close_fd(file: *mut c_void, fd: i32);
+}
+
+#[inline]
+unsafe fn close_pending_fds(file: *mut c_void, state: *mut PosixInodeLock) {
+    let mut cur = (*state).p_unused;
+    (*state).p_unused = std::ptr::null_mut();
+    while !cur.is_null() {
+        let next = (*cur).next;
+        danger_posix_close_fd(file, (*cur).fd);
+        danger_sqlite_free(cur.cast());
+        cur = next;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_posix_lock(
+    file: *mut c_void, state: *mut PosixInodeLock, file_lock: *mut u8, target: i32,
+) -> i32 {
+    let req = target as u8;
+    let cur = *file_lock;
+    let inode_lock = (*state).e_file_lock;
+
+    if cur != inode_lock && (inode_lock >= LOCK_PENDING || req > LOCK_SHARED) {
+        return SQLITE_BUSY_RC;
+    }
+
+    if req == LOCK_SHARED && (inode_lock == LOCK_SHARED || inode_lock == LOCK_RESERVED) {
+        debug_assert!(cur == LOCK_NONE && (*state).n_shared > 0);
+        *file_lock = LOCK_SHARED;
+        (*state).n_shared += 1;
+        (*state).n_lock += 1;
+        return 0;
+    }
+
+    if req == LOCK_SHARED || (req == LOCK_EXCLUSIVE && cur == LOCK_RESERVED) {
+        let op = if req == LOCK_SHARED { FCNTL_RDLCK } else { FCNTL_WRLCK };
+        let rc = danger_posix_fcntl(file, op, REGION_PENDING);
+        if rc != 0 { return rc; }
+        if req == LOCK_EXCLUSIVE {
+            *file_lock = LOCK_PENDING;
+            (*state).e_file_lock = LOCK_PENDING;
+        }
+    }
+
+    let rc = if req == LOCK_SHARED {
+        debug_assert!((*state).n_shared == 0 && (*state).e_file_lock == LOCK_NONE);
+        let mut r = danger_posix_fcntl(file, FCNTL_RDLCK, REGION_SHARED);
+        let u = danger_posix_fcntl(file, FCNTL_UNLCK, REGION_PENDING);
+        if r == 0 && u != 0 { r = u; }
+        if r != 0 { return r; }
+        *file_lock = LOCK_SHARED;
+        (*state).n_lock += 1;
+        (*state).n_shared = 1;
+        0
+    } else if req == LOCK_EXCLUSIVE && (*state).n_shared > 1 {
+        SQLITE_BUSY_RC
+    } else if danger_posix_shm_sharing(file) != 0 {
+        SQLITE_BUSY_RC
+    } else {
+        debug_assert!(*file_lock != LOCK_NONE);
+        let region = if req == LOCK_RESERVED { REGION_RESERVED } else { REGION_SHARED };
+        danger_posix_fcntl(file, FCNTL_WRLCK, region)
+    };
+
+    if rc == 0 {
+        *file_lock = req;
+        (*state).e_file_lock = req;
+    }
+    rc
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_posix_unlock(
+    file: *mut c_void, state: *mut PosixInodeLock, file_lock: *mut u8, target: i32, nfs: i32,
+) -> i32 {
+    let req = target as u8;
+    let mut rc = 0;
+    debug_assert!((*state).n_shared != 0);
+
+    if *file_lock > LOCK_SHARED {
+        debug_assert!((*state).e_file_lock == *file_lock);
+        if req == LOCK_SHARED {
+            let region = if nfs != 0 { REGION_NFS_DOWNGRADE } else { REGION_SHARED };
+            rc = danger_posix_fcntl(file, FCNTL_RDLCK, region);
+            if rc != 0 { return rc; }
+        }
+        rc = danger_posix_fcntl(file, FCNTL_UNLCK, REGION_PENDING_RESERVED);
+        if rc != 0 { return rc; }
+        (*state).e_file_lock = LOCK_SHARED;
+    }
+
+    if req == LOCK_NONE {
+        (*state).n_shared -= 1;
+        if (*state).n_shared == 0 {
+            let u = danger_posix_fcntl(file, FCNTL_UNLCK, REGION_ALL);
+            (*state).e_file_lock = LOCK_NONE;
+            if u != 0 {
+                rc = u;
+                *file_lock = LOCK_NONE;
+            }
+        }
+        (*state).n_lock -= 1;
+        debug_assert!((*state).n_lock >= 0);
+        if (*state).n_lock == 0 {
+            close_pending_fds(file, state);
+        }
+    }
+
+    if rc == 0 {
+        *file_lock = req;
+    }
+    rc
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_posix_close(
+    file: *mut c_void, state: *mut PosixInodeLock, fd: *mut i32, prealloc: *mut *mut UnusedFd,
+) {
+    if *fd >= 0 {
+        if (*state).n_lock != 0 {
+            let node = *prealloc;
+            if !node.is_null() {
+                (*node).next = (*state).p_unused;
+                (*state).p_unused = node;
+                *prealloc = std::ptr::null_mut();
+            }
+        } else {
+            danger_posix_close_fd(file, *fd);
+        }
+        *fd = -1;
+    }
+}

@@ -1865,6 +1865,89 @@ static int unixIsSharingShmNode(unixFile*);
 ** This routine will only increase a lock.  Use the sqlite3OsUnlock()
 ** routine to lower a locking level.
 */
+#ifdef SQLITE_DANGER
+extern int danger_posix_lock(void*, void*, u8*, int);
+extern int danger_posix_unlock(void*, void*, u8*, int, int);
+extern void danger_posix_close(void*, void*, int*, UnixUnusedFd**);
+int danger_posix_fcntl(void *p, int op, int region){
+  unixFile *pFile = (unixFile*)p;
+  struct flock lock;
+  int tErrno;
+  int rc;
+  if( region==5 ){
+#if defined(__APPLE__) && SQLITE_ENABLE_LOCKING_STYLE
+    off_t divSize = SHARED_SIZE - 1;
+    lock.l_type = F_UNLCK;
+    lock.l_whence = SEEK_SET;
+    lock.l_start = SHARED_FIRST;
+    lock.l_len = divSize;
+    if( unixFileLock(pFile, &lock)==(-1) ){
+      storeLastErrno(pFile, errno);
+      return SQLITE_IOERR_UNLOCK;
+    }
+    lock.l_type = F_RDLCK;
+    lock.l_whence = SEEK_SET;
+    lock.l_start = SHARED_FIRST;
+    lock.l_len = divSize;
+    if( unixFileLock(pFile, &lock)==(-1) ){
+      tErrno = errno;
+      rc = sqliteErrorFromPosixError(tErrno, SQLITE_IOERR_RDLOCK);
+      if( IS_LOCK_ERROR(rc) ) storeLastErrno(pFile, tErrno);
+      return rc;
+    }
+    lock.l_type = F_UNLCK;
+    lock.l_whence = SEEK_SET;
+    lock.l_start = SHARED_FIRST+divSize;
+    lock.l_len = SHARED_SIZE-divSize;
+    if( unixFileLock(pFile, &lock)==(-1) ){
+      storeLastErrno(pFile, errno);
+      return SQLITE_IOERR_UNLOCK;
+    }
+    return SQLITE_OK;
+#else
+    region = 4;
+#endif
+  }
+  lock.l_whence = SEEK_SET;
+  lock.l_type = (op==0 ? F_UNLCK : (op==1 ? F_RDLCK : F_WRLCK));
+  if( region==0 ){
+    lock.l_start = 0L;
+    lock.l_len = 0L;
+  }else if( region==1 ){
+    lock.l_start = PENDING_BYTE;
+    lock.l_len = 1L;
+  }else if( region==2 ){
+    lock.l_start = PENDING_BYTE;
+    lock.l_len = 2L;
+  }else if( region==3 ){
+    lock.l_start = RESERVED_BYTE;
+    lock.l_len = 1L;
+  }else{
+    lock.l_start = SHARED_FIRST;
+    lock.l_len = SHARED_SIZE;
+  }
+  if( unixFileLock(pFile, &lock) ){
+    tErrno = errno;
+    if( op==0 ){
+      rc = SQLITE_IOERR_UNLOCK;
+    }else if( region==4 && op==1 && pFile->eFileLock>SHARED_LOCK ){
+      rc = SQLITE_IOERR_RDLOCK;
+    }else{
+      rc = sqliteErrorFromPosixError(tErrno, SQLITE_IOERR_LOCK);
+    }
+    if( rc!=SQLITE_BUSY ) storeLastErrno(pFile, tErrno);
+    return rc;
+  }
+  return SQLITE_OK;
+}
+int danger_posix_shm_sharing(void *p){
+  return unixIsSharingShmNode((unixFile*)p);
+}
+void danger_posix_close_fd(void *p, int fd){
+  robust_close((unixFile*)p, fd, __LINE__);
+}
+#endif
+
 static int unixLock(sqlite3_file *id, int eFileLock){
   /* The following describes the implementation of the various locks and
   ** lock transitions in terms of the POSIX advisory shared and exclusive
@@ -1941,6 +2024,21 @@ static int unixLock(sqlite3_file *id, int eFileLock){
   */
   pInode = pFile->pInode;
   sqlite3_mutex_enter(pInode->pLockMutex);
+#ifdef SQLITE_DANGER
+  {
+    u8 prevLock = pFile->eFileLock;
+    rc = danger_posix_lock(pFile, &pInode->nShared, &pFile->eFileLock, eFileLock);
+#ifdef SQLITE_DEBUG
+    if( rc==SQLITE_OK && prevLock<=SHARED_LOCK && eFileLock==RESERVED_LOCK ){
+      pFile->transCntrChng = 0;
+      pFile->dbUpdate = 0;
+      pFile->inNormalWrite = 1;
+    }
+#else
+    (void)prevLock;
+#endif
+  }
+#else
 
   /* If some thread using this PID has a lock via a different unixFile*
   ** handle that precludes the requested lock, return BUSY.
@@ -2090,6 +2188,7 @@ static int unixLock(sqlite3_file *id, int eFileLock){
   }
 
 end_lock:
+#endif
   sqlite3_mutex_leave(pInode->pLockMutex);
   OSTRACE(("LOCK    %d %s %s (unix)\n", pFile->h, azFileLock(eFileLock),
       rc==SQLITE_OK ? "ok" : "failed"));
@@ -2141,6 +2240,17 @@ static int posixUnlock(sqlite3_file *id, int eFileLock, int handleNFSUnlock){
   pInode = pFile->pInode;
   sqlite3_mutex_enter(pInode->pLockMutex);
   assert( pInode->nShared!=0 );
+#ifdef SQLITE_DANGER
+#ifdef SQLITE_DEBUG
+  if( pFile->eFileLock>SHARED_LOCK ){
+    pFile->inNormalWrite = 0;
+  }
+#endif
+  rc = danger_posix_unlock(pFile, &pInode->nShared, &pFile->eFileLock,
+                           eFileLock, handleNFSUnlock);
+  sqlite3_mutex_leave(pInode->pLockMutex);
+  return rc;
+#else
   if( pFile->eFileLock>SHARED_LOCK ){
     assert( pInode->eFileLock==pFile->eFileLock );
 
@@ -2274,6 +2384,7 @@ end_unlock:
     pFile->eFileLock = eFileLock;
   }
   return rc;
+#endif
 }
 
 /*
@@ -2356,6 +2467,9 @@ static int unixClose(sqlite3_file *id){
   */
   assert( pFile->pInode->nLock>0 || pFile->pInode->bProcessLock==0 );
   sqlite3_mutex_enter(pInode->pLockMutex);
+#ifdef SQLITE_DANGER
+  danger_posix_close(pFile, &pInode->nShared, &pFile->h, &pFile->pPreallocatedUnused);
+#else
   if( pFile->h>=0 ){       /* h<0 if already closed by SQLITE_FCNTL_NULL_IO */
     if( pInode->nLock ){
       /* If there are outstanding locks, do not actually close the file just
@@ -2373,6 +2487,7 @@ static int unixClose(sqlite3_file *id){
       pFile->h = -1;
     }
   }
+#endif
   sqlite3_mutex_leave(pInode->pLockMutex);
   releaseInodeInfo(pFile);
   assert( pFile->pShm==0 );
