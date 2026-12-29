@@ -1,0 +1,146 @@
+// Provider contract from src/mutex_unix.c:pthreadMutexTry/Leave and
+// src/mutex_w32.c:winMutexTry/Leave. A recursive owner must keep the mutex
+// until it has made exactly as many leave calls as successful entries.
+// A contending thread's try must report busy while any owner depth remains.
+
+variant lose_recursive_reference;
+variant acquire_while_contended;
+
+struct Gate {
+    owner: u8,
+    depth: u8,
+    owner_active: bool,
+    other_active: bool,
+    nested_try_ok: bool,
+    first_try_busy: bool,
+    second_try_busy: bool,
+    final_try_ok: bool,
+}
+
+shared gate: Mutex<Gate> = Gate {
+    owner: 0,
+    depth: 0,
+    owner_active: false,
+    other_active: false,
+    nested_try_ok: false,
+    first_try_busy: false,
+    second_try_busy: false,
+    final_try_ok: false,
+};
+shared after_nested_try: bool = false;
+shared first_attempt_done: bool = false;
+shared after_nested_leave: bool = false;
+shared second_attempt_done: bool = false;
+shared outer_released: bool = false;
+
+proc Owner {
+    lock state = gate {
+        if state.depth == 0 {
+            state.owner = 1;
+            state.depth = 1;
+            state.owner_active = true;
+        }
+    }
+
+    // pthread recursive mutexes and Windows CRITICAL_SECTIONs both permit
+    // the owning thread to enter again. SQLite's homegrown pthread mode uses
+    // nRef for this depth explicitly.
+    lock state = gate {
+        if state.owner == 1 && state.depth > 0 {
+            state.nested_try_ok = true;
+            if !lose_recursive_reference {
+                state.depth += 1;
+            }
+        }
+    }
+    store after_nested_try = true;
+    let first = load first_attempt_done until |value| value;
+
+    lock state = gate {
+        if state.owner == 1 && state.depth > 0 {
+            state.depth -= 1;
+            if state.depth == 0 {
+                state.owner = 0;
+            }
+        }
+    }
+    store after_nested_leave = true;
+    let second = load second_attempt_done until |value| value;
+
+    lock state = gate {
+        if state.owner == 1 && state.depth > 0 {
+            state.depth -= 1;
+            if state.depth == 0 {
+                state.owner = 0;
+            }
+        }
+        state.owner_active = false;
+    }
+    store outer_released = true;
+}
+
+proc Other {
+    let nested = load after_nested_try until |value| value;
+    lock state = gate {
+        if state.depth == 0 {
+            state.owner = 2;
+            state.depth = 1;
+            state.other_active = true;
+        } else if acquire_while_contended {
+            state.owner = 2;
+            state.depth = 1;
+            state.other_active = true;
+        } else {
+            state.first_try_busy = true;
+        }
+    }
+    store first_attempt_done = true;
+
+    let nested_leave = load after_nested_leave until |value| value;
+    lock state = gate {
+        if state.depth == 0 {
+            state.owner = 2;
+            state.depth = 1;
+            state.other_active = true;
+        } else if acquire_while_contended {
+            state.owner = 2;
+            state.depth = 1;
+            state.other_active = true;
+        } else {
+            state.second_try_busy = true;
+        }
+    }
+    store second_attempt_done = true;
+
+    let released = load outer_released until |value| value;
+    lock state = gate {
+        if state.depth == 0 {
+            state.owner = 2;
+            state.depth = 1;
+            state.other_active = true;
+            state.final_try_ok = true;
+        }
+    }
+    lock state = gate {
+        if state.owner == 2 && state.depth > 0 {
+            state.depth -= 1;
+            if state.depth == 0 {
+                state.owner = 0;
+            }
+        }
+        state.other_active = false;
+    }
+}
+
+invariant one_thread_inside_mutex: !(gate.owner_active && gate.other_active);
+invariant owner_depth_matches_live_owner: (gate.depth == 0) == (gate.owner == 0);
+invariant recursive_try_succeeds_for_owner: !Owner[0].done() || gate.nested_try_ok;
+invariant outer_release_allows_next_owner: !Other[0].done() || gate.final_try_ok;
+invariant other_balances_successful_try: !Other[0].done() || !gate.other_active;
+invariant completed_other_releases_mutex: !Other[0].done() || gate.depth == 0;
+
+expect [] => pass;
+expect [lose_recursive_reference] => violates one_thread_inside_mutex;
+expect [acquire_while_contended] => violates one_thread_inside_mutex;
+accept break_Owner_nowait_first_attempt_done: "This barrier only forces the competing try to occur between recursive entry and leave; removing it can shorten that schedule but cannot break the mutex contract.";
+accept break_Other_nowait_after_nested_leave: "This barrier only places the second competing try after the nested leave; removing it moves that try earlier while the outer owner still holds the mutex.";

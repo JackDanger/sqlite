@@ -20,4 +20,18 @@ recursive gate and records the recursive return explicitly.
 order used by `src/btmutex.c:sqlite3BtreeEnterAll`. It passes four test cases
 and closes all four mutations in audit.
 
+`recursive_contract.dg` models the provider contract in
+`src/mutex_unix.c:pthreadMutexTry/Leave` and
+`src/mutex_w32.c:winMutexTry/Leave`: a recursive owner's reference depth must
+remain held until matching leaves, and a different thread's try must remain
+busy until the outermost leave. The `lose_recursive_reference` and
+`acquire_while_contended` variants both violate mutual exclusion. With Danger
+67401, check passes, test passes all 6 cases, and audit is strong with 74/74
+generated breaks closed. Two accepted audit mutations remove scheduler
+barriers that only force the competing try into a particular interval; those
+barriers do not represent SQLite lock state. This model abstracts OS mutex
+calls, wait queues and fairness, dynamic allocation/free, and provider
+initialization; it tests the API ownership contract common to the pthread and
+Windows implementations.
+
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
