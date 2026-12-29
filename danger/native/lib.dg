@@ -273,8 +273,7 @@ pub unsafe extern "C" fn danger_bt_enter(tree: *mut Tree) {
 }
 
 #[inline(never)]
-unsafe fn lock_carefully(tree: *mut Tree) {
-    if danger_bt_try(tree) == 0 { return; }
+unsafe fn lock_contended(tree: *mut Tree) {
     let first = (*tree).next;
     let mut later = first;
     while !later.is_null() {
@@ -287,6 +286,12 @@ unsafe fn lock_carefully(tree: *mut Tree) {
         if (*later).depth != 0 { danger_bt_lock(later); }
         later = (*later).next;
     }
+}
+
+#[inline(never)]
+unsafe fn lock_carefully(tree: *mut Tree) {
+    if danger_bt_try(tree) == 0 { return; }
+    lock_contended(tree);
 }
 
 #[unsafe(no_mangle)]
@@ -304,7 +309,14 @@ pub unsafe extern "C" fn danger_bt_all(dbs: *const Database, count: i32, enter: 
         let tree = (*dbs.add(i as usize)).tree;
         if !tree.is_null() && (*tree).sharable != 0 {
             skip = 0;
-            if enter != 0 { danger_bt_enter(tree); } else { danger_bt_leave(tree); }
+            if enter != 0 {
+                (*tree).depth += 1;
+                if (*tree).locked == 0 && danger_bt_try(tree) != 0 {
+                    lock_contended(tree);
+                }
+            } else {
+                danger_bt_leave(tree);
+            }
         }
         i += 1;
     }

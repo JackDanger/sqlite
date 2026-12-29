@@ -310,3 +310,21 @@ verification across dense bitmap, hash, and multi-level sub-tree sizes
 (100 through 500,000 bits). Across 16 alternating LTO pairs on M1 Pro,
 medians were 18.65 ms upstream and 18.56 ms with Danger (Danger won
 8/16 pairs).
+
+## Varints, hash table, interrupt, WAL protocol, POSIX locks, and B-tree fast path
+
+After porting varints (`src/util.c`), the generic string hash table (`src/hash.c`),
+interrupt/statement activity counts (`src/main.c`, `src/vdbeapi.c`, `src/vdbeaux.c`,
+`src/tokenize.c`), WAL read-mark/checkpoint/snapshot logic (`src/wal.c`), and
+POSIX file locks/deferred close (`src/os_unix.c`), and splitting `lock_contended`
+out of `danger_bt_all` so uncontended try-locks inline inside `btreeEnterAll`,
+the full 16-workload `compare-native.py` LTO suite on M1 Pro gave:
+
+- `speedtest1 main` (`:memory:`): 0.4096 s Danger vs 0.4134 s upstream (-0.92%)
+- `speedtest1 main` (file-backed, 8 pairs): 0.494 s SQL median on both (4/8 wins)
+- `notify`: 0.0257 s Danger vs 0.0260 s upstream (-1.15%)
+- `shared` / `shared attached`: 0.0851 s vs 0.0849 s; 0.0460 s vs 0.0455 s (down from +8.1% before host M1 LTO target matching)
+- `heap`: 0.0343 s Danger vs 0.0335 s upstream (+2.4%; 16-pair isolated run 34.46 ms vs 34.65 ms, -0.54%)
+- `backup`: 0.0522 s vs 0.0515 s (12-pair isolated run 50.36 ms vs 50.97 ms, -1.20%)
+- `wal`: 0.0830 s vs 0.0806 s (12-pair isolated run 80.49 ms vs 80.77 ms, -0.36%)
+- `speedtest1 cte` (file-backed, 8 pairs): 0.260 s SQL median Danger vs 0.253 s upstream (+2.8%)
