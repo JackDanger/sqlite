@@ -28,14 +28,17 @@ C implementations, and the SQL engine does not yet run in Danger.
 | vec1 worker job partition, private accumulation, and finish publication | `ext/vec1/vec1.c:ASSIGN_VECTORS_TO_JOB`, `vec1LloydsWork`, `vec1JobQueueFinishJobs` | [`vec1/training_partition.dg`](vec1/training_partition.dg) | check passes; 6 expectations pass; audit strong, 57/57 mutations closed |
 | RBU VFS main-handle list lookup and close lifetime | `ext/rbu/sqlite3rbu.c:rbuMainlistAdd`, `rbuMainlistRemove`, `rbuFindMaindb`, `rbuVfsOpen/Access/Close` | [`rbu/cross_file_lifetime.dg`](rbu/cross_file_lifetime.dg) | check passes; 6 expectations pass; audit strong, 20/20 mutations closed; 1 trace-only accept |
 | OPFS async worker request handoff and completion publication | `ext/wasm/api/opfs-common-shared.pp.js:opRun`, `sqlite3-opfs-async-proxy.pp.js:storeAndNotify/waitLoop` | [`wasm/opfs_single_flight.dg`](wasm/opfs_single_flight.dg) | check passes; 6 expectations pass; audit strong, 29/29 mutations closed |
+| OPFS-WL shared/exclusive admission and sync-handle lifetime | `ext/wasm/api/sqlite3-opfs-async-proxy.pp.js:xLock/xUnlock` | [`wasm/opfs_wl_lock_admission.dg`](wasm/opfs_wl_lock_admission.dg) | check passes; 6 expectations pass; audit strong, 52 mutations closed |
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
 | Worker-thread create/join ownership, result publication, and synchronous fallback | `src/threads.c:sqlite3ThreadCreate/Join`, `src/vdbesort.c:vdbeSorterJoinAll` | [`threadpool/create_join.dg`](threadpool/create_join.dg) | check passes; 8 expectations pass; audit strong, 41/41 mutations closed |
 | Incremental sorter double-buffer handoff and worker refill publication | `src/vdbesort.c:vdbeSorterRewind`, `vdbeSorterNext` | [`sorter/incr_double_buffer.dg`](sorter/incr_double_buffer.dg) | check passes; 8 expectations pass; audit strong, 29/29 mutations closed |
 | Unlock notification callback batching and wait-cycle detection | `src/notify.c:sqlite3_unlock_notify` | [`notify/unlock_notify.dg`](notify/unlock_notify.dg) | check passes; 6 expectations pass; audit strong, 28/28 mutations closed |
 | POSIX deferred close while same-process inode locks remain held | `src/os_unix.c:setPendingFd`, `closePendingFds`, `unixClose` | [`os_locks/posix_close.dg`](os_locks/posix_close.dg) | check passes; 6 expectations pass; audit strong, 26/26 mutations closed |
 | POSIX same-process RESERVED→PENDING→EXCLUSIVE upgrade and reader drain | `src/os_unix.c:unixLock`, `posixUnlock` | [`os_locks/posix_pending_upgrade.dg`](os_locks/posix_pending_upgrade.dg) | check passes; 8 expectations pass; audit strong, 49/49 mutations closed |
+| POSIX EXCLUSIVE→SHARED downgrade and final same-process reader release | `src/os_unix.c:posixUnlock` | [`os_locks/posix_downgrade.dg`](os_locks/posix_downgrade.dg) | check passes; 8 expectations pass; audit strong, 37 mutations closed |
 | POSIX WAL shared-memory node lifetime across final unmap and concurrent map | `src/os_unix.c:unixShmMap`, `unixShmUnmap`, `unixShmPurge` | [`os_locks/shm_node_lifetime.dg`](os_locks/shm_node_lifetime.dg) | check passes; 4 expectations pass; audit strong, 14/14 mutations closed; 3 abstraction accepts |
 | Windows pending-byte reader admission and writer gate | `src/os_win.c:winLock` | [`os_locks/windows_pending_gate.dg`](os_locks/windows_pending_gate.dg) | check passes; 6 expectations pass; audit strong, 32/32 mutations closed; proof settles all claims |
+| JNI per-thread environment cache slot reuse and uncache | `ext/jni/src/org/sqlite/jni/capi/CApi.java` | [`jni/env_cache_lifetime.dg`](jni/env_cache_lifetime.dg) | check passes; 6 expectations pass; audit strong, 44 mutations closed |
 | Other Unix VFS lock details, byte-range and process-lifetime interactions | `src/os_unix.c`, `src/os.c` | partly modeled | no OS-level implementation equivalence claim |
 
 Run every checked model together with `danger/verify-models.sh`. Set
@@ -43,13 +46,13 @@ Run every checked model together with `danger/verify-models.sh`. Set
 the current language features.
 
 The latest full suite run used Danger `ab096c460cab5c558e6a755e0379b982ae5dc9bb`.
-All 29 current `.dg` models passed `check`, `test`, and strong mutation audit.
+All 32 current `.dg` models passed `check`, `test`, and strong mutation audit.
 
 ## Remaining concurrency surfaces
 
 The 86-file source inventory is not fully classified. Remaining work includes
 Unix VFS byte-range and process-lifetime lock transitions beyond the modeled
-upgrade/close cases, JNI worker callbacks in `ext/jni`, and wasm worker
+upgrade/close cases, JNI worker callbacks beyond the environment cache in `ext/jni`, and wasm worker
 protocols beyond the OPFS single-flight path. The source paths that do not
 represent concurrency should be marked with a reason; they have not all been
 reviewed yet.
