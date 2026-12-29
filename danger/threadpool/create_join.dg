@@ -1,0 +1,61 @@
+// Sources: src/threads.c:sqlite3ThreadCreate/Join and
+// src/vdbesort.c:vdbeSorterJoinAll. Failed pthread_create runs the task
+// synchronously and marks the handle done before join reads its result.
+param WORKERS: usize = 2;
+const INPUT: [u64; 2] = [11, 17];
+variant force_sync;
+variant skip_join_wait;
+variant lose_sync_result;
+
+shared spawned: [Atomic<bool>; WORKERS] = [false; WORKERS];
+shared state: [Atomic<u8>; WORKERS] = [0; WORKERS]; // empty, running, done, joined
+shared result: [Atomic<u64>; WORKERS] = [0; WORKERS];
+shared output: [Atomic<u64>; WORKERS] = [0; WORKERS];
+shared joined: Atomic<usize> = 0;
+
+proc worker[i in 0..WORKERS] {
+    if !force_sync {
+        let launched = load spawned[i] until |v| v;
+        if launched {
+            store result[i] = INPUT[i] * 2;
+            store state[i] = 2;
+        }
+    }
+}
+
+proc owner {
+    for i in 0..WORKERS {
+        if force_sync {
+            if lose_sync_result {
+                store result[i] = INPUT[i] + 1;
+            } else {
+                store result[i] = INPUT[i] * 2;
+            }
+            store state[i] = 2;
+        } else {
+            store state[i] = 1;
+            store spawned[i] = true;
+        }
+    }
+    for i in 0..WORKERS {
+        if !skip_join_wait {
+            let ready = load state[i] until |s| s == 2;
+        }
+        let value = load result[i];
+        store output[i] = value;
+        store state[i] = 3;
+        fetch joined += 1;
+    }
+}
+
+invariant join_returns_task_result: !owner[0].done() || (output[0] == INPUT[0] * 2 && output[1] == INPUT[1] * 2);
+invariant every_created_thread_is_joined: !owner[0].done() || (joined == WORKERS && state[0] == 3 && state[1] == 3);
+invariant a_spawned_thread_has_a_handle: !(state[0] == 0 && spawned[0]) && !(state[1] == 0 && spawned[1]);
+invariant join_marks_before_counting: joined == 0 || state[0] == 3;
+invariant joined_state_has_result: (state[0] != 3 || output[0] == INPUT[0] * 2) && (state[1] != 3 || output[1] == INPUT[1] * 2);
+property owner_finishes: always eventually owner[0].done();
+
+expect [] => pass;
+expect [force_sync] => pass;
+expect [force_sync, lose_sync_result] => violates joined_state_has_result;
+expect [skip_join_wait] => violates joined_state_has_result;

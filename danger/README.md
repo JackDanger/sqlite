@@ -17,6 +17,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Global initialization/shutdown and recursive master mutex lifecycle | `src/main.c:sqlite3_initialize`, `src/main.c:sqlite3_shutdown`, `src/mutex*.c` | [`mutex/global.dg`](mutex/global.dg) | check passes; 6 expectations pass; audit strong, 24/24 mutations closed |
 | Per-connection mutex behavior beyond modeled B-tree order | `src/mutex*.c`, `src/main.c` | partly modeled; OS providers and thread modes remain open | — |
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
+| Worker-thread create/join ownership, result publication, and synchronous fallback | `src/threads.c:sqlite3ThreadCreate/Join`, `src/vdbesort.c:vdbeSorterJoinAll` | [`threadpool/create_join.dg`](threadpool/create_join.dg) | check passes; 8 expectations pass; audit strong, 41/41 mutations closed |
 | Unlock notification callback batching and wait-cycle detection | `src/notify.c:sqlite3_unlock_notify` | [`notify/unlock_notify.dg`](notify/unlock_notify.dg) | check passes; 6 expectations pass; audit strong, 28/28 mutations closed |
 | Unix and Windows VFS locking details, including process lifetime and byte-range interactions | `src/os_unix.c`, `src/os_win.c`, `src/os.c` | partially abstracted by the rollback model | no OS-level implementation equivalence claim |
 
