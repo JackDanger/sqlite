@@ -4,7 +4,7 @@
 
 The source checkout is the SQLite GitHub mirror at `eb562fa8a74a3ab103dba49b5c0f923dc00ee350` (SQLite's canonical development repository is Fossil). On Apple M1 Pro, macOS arm64, it was configured with `./configure --disable-shared` and built with the checkout's release `-O2` defaults using `make -j4 sqlite3 speedtest1`.
 
-The initial local baseline used SQLite's own `test/speedtest1.c` workload, `--size 5 --testset main --big-transactions`, a fresh database each time. Three measured wall times were 0.10, 0.12 and 0.10 seconds. The workload's reported SQL totals were 0.099, 0.100 and 0.099 seconds. This is a small smoke-size baseline, not a comprehensive SQLite performance characterization.
+The initial local baseline used SQLite's own `test/speedtest1.c` workload, `--size 5 --testset main --big-transactions`, a fresh database each time. Three measured wall times were 0.10, 0.12 and 0.10 seconds. The workload's reported SQL totals were 0.099, 0.100 and 0.099 seconds. A larger `--size 25` run used the same test set and five fresh databases. Its SQL totals were 0.634, 0.588, 0.589, 0.579 and 0.563 seconds; outer wall times were 0.75, 0.59, 0.59, 0.58 and 0.56 seconds. The first run includes cold-start effects. This is still an upstream baseline, not a Danger comparison.
 
 Rebuild and repeat with:
 
