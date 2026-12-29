@@ -1,0 +1,83 @@
+// Shared-cache table locks, reduced from src/btree.c.
+// querySharedCacheTableLock() admits a read lock beside other reads, and a
+// write lock only when no other connection holds a lock on that table.
+use std::sync::Mutex;
+
+variant ignore_conflicts;
+variant no_writer_release;
+variant read_uncommitted;
+
+shared cache: Mutex<Cache> = Cache::default();
+aux conflicting_access: bool = false;
+
+struct Cache {
+    readers: u8,
+    writer: bool,
+    writes: u8,
+    denials: u8,
+}
+
+impl Default for Cache {
+    fn default() -> Cache {
+        Cache { readers: 0, writer: false, writes: 0, denials: 0 }
+    }
+}
+
+proc Reader[i in 0..2] {
+    let mut admitted: bool = false;
+    let mut counted: bool = false;
+    lock state = cache {
+        if !state.writer {
+            admitted = true;
+            if !read_uncommitted || i == 0 {
+                state.readers += 1;
+                counted = true;
+            }
+        }
+    }
+    if admitted {
+        lock state = cache {
+            if counted {
+                state.readers -= 1;
+            }
+        }
+    }
+}
+
+proc Writer {
+    let mut admitted: bool = false;
+    lock state = cache {
+        if ignore_conflicts || state.readers == 0 {
+            state.writer = true;
+            admitted = true;
+            aux {
+                if state.readers != 0 {
+                    conflicting_access = true;
+                }
+            }
+            state.writes += 1;
+        } else {
+            state.denials += 1;
+        }
+    }
+    if admitted && !no_writer_release {
+        aux {
+            assert!(admitted);
+        }
+        lock state = cache {
+            state.writer = false;
+        }
+    }
+}
+
+invariant no_reader_overlaps_writer: !conflicting_access;
+invariant writer_is_exclusive: !cache.writer || cache.readers == 0;
+invariant completed_writer_releases_lock: !Writer[0].done() || !cache.writer;
+invariant completed_writer_accounted: !Writer[0].done() || cache.writes + cache.denials == 1;
+invariant no_denial_without_reader_locks: !(!Reader[0].counted && !Reader[1].counted) || cache.denials == 0;
+property writer_finishes: always eventually Writer[0].done();
+
+expect [] => pass;
+expect [ignore_conflicts] => violates no_reader_overlaps_writer;
+expect [no_writer_release] => violates completed_writer_releases_lock;
+expect [read_uncommitted] => pass;
