@@ -23,6 +23,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Named shared in-memory store open/close and final unlink | `src/memdb.c:memdbOpen`, `memdbClose` | [`memdb/shared_store_lifetime.dg`](memdb/shared_store_lifetime.dg) | check passes; 6 expectations pass; audit strong, 32/32 mutations closed; proof settles all claims |
 | Heap alarm unlock and hard-limit recheck | `src/malloc.c:sqlite3MallocAlarm`, `mallocWithAlarm` | [`allocator/hard_limit_alarm.dg`](allocator/hard_limit_alarm.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed; 3 abstraction accepts; proof settles all claims |
 | Global PRNG output buffer cursor serialization | `src/random.c:sqlite3_randomness` | [`random/prng_serialization.dg`](random/prng_serialization.dg) | check passes; 4 expectations pass; audit strong, 22/22 mutations closed |
+| Automatic-extension registry count access and mutex contract | `src/loadext.c:sqlite3AutoLoadExtensions`, `sqlite3_auto_extension`, `sqlite3_cancel_auto_extension`, `sqlite3_reset_auto_extension` | [`loadext/registry_fastpath.dg`](loadext/registry_fastpath.dg) | check passes; 6 expectations pass; audit strong, 31/31 mutations closed; source-race candidate remains unconfirmed |
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
 | Worker-thread create/join ownership, result publication, and synchronous fallback | `src/threads.c:sqlite3ThreadCreate/Join`, `src/vdbesort.c:vdbeSorterJoinAll` | [`threadpool/create_join.dg`](threadpool/create_join.dg) | check passes; 8 expectations pass; audit strong, 41/41 mutations closed |
 | Incremental sorter double-buffer handoff and worker refill publication | `src/vdbesort.c:vdbeSorterRewind`, `vdbeSorterNext` | [`sorter/incr_double_buffer.dg`](sorter/incr_double_buffer.dg) | check passes; 8 expectations pass; audit strong, 29/29 mutations closed |
@@ -40,7 +41,6 @@ the current language features.
 
 An independent source review found these core areas still unmodeled:
 
-- Automatic extension registry mutation/iteration in `src/loadext.c`.
 - POSIX inode lock promotion, downgrade and release paths in `src/os_unix.c`.
 - Shared status and memory accounting in `src/status.c`.
 
@@ -51,17 +51,19 @@ added here.
 
 ## Possible SQLite bugs
 
-All failures in completed models so far are deliberate mutations. One
-**unconfirmed possible concurrency bug** is under investigation in
-`src/loadext.c`: `sqlite3AutoLoadExtensions()` reads `wsdAutoext.nExt` before
-locking, while registration, cancellation and reset write that field under
-`SQLITE_MUTEX_STATIC_MAIN`. `sqlite3_open()` reaches the read on a different
-connection mutex. The API documentation in `src/sqlite.h.in` says registered
-extensions run for each new connection, and `openDatabase()` calls the helper
-at `src/main.c:3725`. SQLite's threading documentation allows simultaneous
-use of separate connections. It does not explicitly state whether registration
-may overlap an open, so this remains unconfirmed. A source-backed model and
-API contract review are in progress; this is not a confirmed SQLite defect.
+All failures in completed models are deliberate mutations. The
+**unconfirmed possible concurrency bug** in `src/loadext.c` now has a bounded
+model: `sqlite3AutoLoadExtensions()` reads `wsdAutoext.nExt` before locking,
+while registration, cancellation and reset write it under
+`SQLITE_MUTEX_STATIC_MAIN`. The source comment above the registry says this
+mutex must be held while accessing it, and `sqlite3_open()` reaches the read
+under a different connection mutex. The API documentation says registered
+extensions run for each new connection. The model marks the source-shaped
+unlocked fast path as violating the serialized-access claim, but uses atomic
+cells and does not model C data-race undefined behavior. It does not establish
+that an overlapping open must invoke an extension registered concurrently.
+No ThreadSanitizer or runtime reproduction has been run, so this is still an
+unconfirmed candidate, not a confirmed SQLite defect.
 
 A literal scan for mutex, B-tree, pager, WAL, VFS-lock, pthread, and atomic
 operation names found candidates in 86 files across `src/` and `ext/`. The
