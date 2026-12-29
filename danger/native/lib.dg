@@ -868,3 +868,135 @@ pub unsafe extern "C" fn danger_bitvec_destroy(p: *mut Bitvec) {
     }
     danger_sqlite_free(p.cast());
 }
+
+// SQLite 64-bit variable-length integer encoding and decoding (src/util.c).
+#[inline(never)]
+unsafe fn put_varint64(p: *mut u8, mut v: u64) -> i32 {
+    if (v & 0xff00_0000_0000_0000u64) != 0 {
+        *p.add(8) = v as u8;
+        v >>= 8;
+        let mut i = 7isize;
+        while i >= 0 {
+            *p.offset(i) = ((v & 0x7f) | 0x80) as u8;
+            v >>= 7;
+            i -= 1;
+        }
+        return 9;
+    }
+    let mut buf = [0u8; 10];
+    let mut n = 0usize;
+    loop {
+        *buf.as_mut_ptr().add(n) = ((v & 0x7f) | 0x80) as u8;
+        n += 1;
+        v >>= 7;
+        if v == 0 { break; }
+    }
+    *buf.as_mut_ptr() &= 0x7f;
+    debug_assert!(n <= 9);
+    let mut i = 0usize;
+    let mut j = n;
+    while j > 0 {
+        j -= 1;
+        *p.add(i) = *buf.as_ptr().add(j);
+        i += 1;
+    }
+    n as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_put_varint(p: *mut u8, v: u64) -> i32 {
+    if v <= 0x7f {
+        *p = (v & 0x7f) as u8;
+        return 1;
+    }
+    if v <= 0x3fff {
+        *p = (((v >> 7) & 0x7f) | 0x80) as u8;
+        *p.add(1) = (v & 0x7f) as u8;
+        return 2;
+    }
+    put_varint64(p, v)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_get_varint(mut p: *const u8, v: *mut u64) -> u8 {
+    let start = p;
+    let mut key = *p as u64;
+    if key >= 0x80 {
+        p = p.add(1);
+        let mut x = *p;
+        key = (key << 7) ^ (x as u64);
+        if x >= 0x80 {
+            p = p.add(1);
+            x = *p;
+            key = (key << 7) ^ (x as u64);
+            if x >= 0x80 {
+                p = p.add(1);
+                x = *p;
+                key = (key << 7) ^ 0x10204000u64 ^ (x as u64);
+                if x >= 0x80 {
+                    p = p.add(1);
+                    x = *p;
+                    key = (key << 7) ^ 0x4000u64 ^ (x as u64);
+                    if x >= 0x80 {
+                        p = p.add(1);
+                        x = *p;
+                        key = (key << 7) ^ 0x4000u64 ^ (x as u64);
+                        if x >= 0x80 {
+                            p = p.add(1);
+                            x = *p;
+                            key = (key << 7) ^ 0x4000u64 ^ (x as u64);
+                            if x >= 0x80 {
+                                p = p.add(1);
+                                x = *p;
+                                key = (key << 7) ^ 0x4000u64 ^ (x as u64);
+                                if x >= 0x80 {
+                                    p = p.add(1);
+                                    key = (key << 8) ^ 0x8000u64 ^ (*p as u64);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                key ^= 0x204000u64;
+            }
+        } else {
+            key ^= 0x4000u64;
+        }
+    }
+    *v = key;
+    ((p as usize - start as usize) + 1) as u8
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_varint_value(p: *const u8) -> i64 {
+    let mut v = 0u64;
+    danger_get_varint(p, &mut v);
+    v as i64
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_get_varint32(p: *const u8, v: *mut u32) -> u8 {
+    let b0 = *p;
+    debug_assert!((b0 & 0x80) != 0);
+    let b1 = *p.add(1);
+    if (b1 & 0x80) == 0 {
+        *v = (((b0 & 0x7f) as u32) << 7) | (b1 as u32);
+        return 2;
+    }
+    let b2 = *p.add(2);
+    if (b2 & 0x80) == 0 {
+        *v = (((b0 & 0x7f) as u32) << 14) | (((b1 & 0x7f) as u32) << 7) | (b2 as u32);
+        return 3;
+    }
+    let mut v64 = 0u64;
+    let n = danger_get_varint(p, &mut v64);
+    debug_assert!(n > 3 && n <= 9);
+    *v = if v64 > 0xffff_ffffu64 { 0xffff_ffffu32 } else { v64 as u32 };
+    n
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_varint_len(v: u64) -> i32 {
+    ((70 - (v | 1).leading_zeros()) / 7) as i32
+}

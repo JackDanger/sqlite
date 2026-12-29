@@ -1627,6 +1627,28 @@ int sqlite3GetUInt32(const char *z, u32 *pI){
 ** bit clear.  Except, if we get to the 9th byte, it stores the full
 ** 8 bits and is the last byte.
 */
+#ifdef SQLITE_DANGER
+extern int danger_put_varint(unsigned char*, u64);
+extern u8 danger_get_varint(const unsigned char*, u64*);
+extern i64 danger_varint_value(const unsigned char*);
+extern u8 danger_get_varint32(const unsigned char*, u32*);
+extern int danger_varint_len(u64);
+int sqlite3PutVarint(unsigned char *p, u64 v){
+  return danger_put_varint(p, v);
+}
+u8 sqlite3GetVarint(const unsigned char *p, u64 *v){
+  return danger_get_varint(p, v);
+}
+i64 sqlite3VarintValue(const unsigned char *p){
+  return danger_varint_value(p);
+}
+u8 sqlite3GetVarint32(const unsigned char *p, u32 *v){
+  return danger_get_varint32(p, v);
+}
+int sqlite3VarintLen(u64 v){
+  return danger_varint_len(v);
+}
+#else
 static int SQLITE_NOINLINE putVarint64(unsigned char *p, u64 v){
   int i, j, n;
   u8 buf[10];
@@ -1792,6 +1814,7 @@ int sqlite3VarintLen(u64 v){
   for(i=1; (v >>= 7)!=0; i++){ assert( i<10 ); }
   return i;
 }
+#endif
 
 
 /*
