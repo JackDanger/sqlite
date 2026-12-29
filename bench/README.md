@@ -162,3 +162,26 @@ value and partial passive checkpoint before the original reader commits.
 A truncating checkpoint must then finish and the reader must see 4,000.
 The arm64 disassembly shows unixShmLock calling danger_shm and that function
 calling danger_os_lock. This covers threads within one process.
+
+## Recursive B-tree mutex integration
+
+At 6304817, eight alternating LTO pairs returned correct results on both
+builds. Median wall times on the M1 Pro in milliseconds were as follows.
+
+| Workload | Original C | Danger MIR through LLVM |
+|---|---:|---:|
+| WAL | 66.9 | 65.7 |
+| Shared-cache conflicts | 82.1 | 84.5 |
+| Opposite attachments, 20,000 joins | 44.2 | 45.9 |
+| Status | 34.4 | 33.6 |
+| Opens | 331.3 | 332.5 |
+| Opens with registry changes | 333.3 | 338.3 |
+| speedtest1 main | 398.1 | 401.0 |
+
+The conflict workload lost all eight pairs. An experiment split the slow
+retry path and forced inlining across the C boundary. The separate helper
+symbols disappeared. Across 18 rotating rounds, conflict medians improved
+from 83.39 to 82.56 ms against 81.89 ms upstream, but opposite attachments
+slowed from 45.39 to 49.46 ms. Another 36 rounds balancing all six orders
+gave 42.90 ms upstream, 46.76 ms with the port and 48.66 ms with inlining.
+The experiment was discarded. The contention overhead remains unresolved.
