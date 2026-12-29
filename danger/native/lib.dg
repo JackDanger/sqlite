@@ -4465,3 +4465,329 @@ pub unsafe extern "C" fn danger_date_compute_hms(
     *out_m = day_min % 60;
     *out_h = day_min / 60;
 }
+
+// =========================================================================
+// Wave 7: RowSet merge/sort/tree/forest, B-tree cell-size check &
+//         allocateSpace, Pager checksum, VDBE Bloom filter hash
+// =========================================================================
+
+#[repr(C)]
+pub struct RowSetEntry {
+    v: i64,
+    p_right: *mut RowSetEntry,
+    p_left: *mut RowSetEntry,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_rowset_merge(
+    mut p_a: *mut RowSetEntry,
+    mut p_b: *mut RowSetEntry,
+) -> *mut RowSetEntry {
+    let mut head = RowSetEntry {
+        v: 0,
+        p_right: std::ptr::null_mut(),
+        p_left: std::ptr::null_mut(),
+    };
+    let mut p_tail: *mut RowSetEntry = &mut head;
+    loop {
+        if (*p_a).v <= (*p_b).v {
+            if (*p_a).v < (*p_b).v {
+                (*p_tail).p_right = p_a;
+                p_tail = p_a;
+            }
+            p_a = (*p_a).p_right;
+            if p_a.is_null() {
+                (*p_tail).p_right = p_b;
+                break;
+            }
+        } else {
+            (*p_tail).p_right = p_b;
+            p_tail = p_b;
+            p_b = (*p_b).p_right;
+            if p_b.is_null() {
+                (*p_tail).p_right = p_a;
+                break;
+            }
+        }
+    }
+    head.p_right
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_rowset_sort(
+    mut p_in: *mut RowSetEntry,
+) -> *mut RowSetEntry {
+    let mut a_bucket: [*mut RowSetEntry; 40] = [std::ptr::null_mut(); 40];
+    let buckets = a_bucket.as_mut_ptr();
+    while !p_in.is_null() {
+        let p_next = (*p_in).p_right;
+        (*p_in).p_right = std::ptr::null_mut();
+        let mut i = 0usize;
+        while !(*buckets.add(i)).is_null() {
+            p_in = danger_rowset_merge(*buckets.add(i), p_in);
+            *buckets.add(i) = std::ptr::null_mut();
+            i += 1;
+        }
+        *buckets.add(i) = p_in;
+        p_in = p_next;
+    }
+    let mut out = *buckets;
+    let mut i = 1usize;
+    while i < 40 {
+        let b = *buckets.add(i);
+        if !b.is_null() {
+            out = if !out.is_null() {
+                danger_rowset_merge(out, b)
+            } else {
+                b
+            };
+        }
+        i += 1;
+    }
+    out
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_rowset_tree_to_list(
+    p_in: *mut RowSetEntry,
+    pp_first: *mut *mut RowSetEntry,
+    pp_last: *mut *mut RowSetEntry,
+) {
+    if !(*p_in).p_left.is_null() {
+        let mut p: *mut RowSetEntry = std::ptr::null_mut();
+        danger_rowset_tree_to_list((*p_in).p_left, pp_first, &mut p);
+        (*p).p_right = p_in;
+    } else {
+        *pp_first = p_in;
+    }
+    if !(*p_in).p_right.is_null() {
+        danger_rowset_tree_to_list((*p_in).p_right, &raw mut (*p_in).p_right, pp_last);
+    } else {
+        *pp_last = p_in;
+    }
+}
+
+unsafe fn rowset_ndeep_tree(
+    pp_list: *mut *mut RowSetEntry,
+    i_depth: i32,
+) -> *mut RowSetEntry {
+    if (*pp_list).is_null() {
+        return std::ptr::null_mut();
+    }
+    if i_depth > 1 {
+        let p_left = rowset_ndeep_tree(pp_list, i_depth - 1);
+        let p = *pp_list;
+        if p.is_null() {
+            return p_left;
+        }
+        (*p).p_left = p_left;
+        *pp_list = (*p).p_right;
+        (*p).p_right = rowset_ndeep_tree(pp_list, i_depth - 1);
+        p
+    } else {
+        let p = *pp_list;
+        *pp_list = (*p).p_right;
+        (*p).p_left = std::ptr::null_mut();
+        (*p).p_right = std::ptr::null_mut();
+        p
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_rowset_list_to_tree(
+    mut p_list: *mut RowSetEntry,
+) -> *mut RowSetEntry {
+    let mut p = p_list;
+    p_list = (*p).p_right;
+    (*p).p_left = std::ptr::null_mut();
+    (*p).p_right = std::ptr::null_mut();
+    let mut i_depth = 1i32;
+    while !p_list.is_null() {
+        let p_left = p;
+        p = p_list;
+        p_list = (*p).p_right;
+        (*p).p_left = p_left;
+        (*p).p_right = rowset_ndeep_tree(&mut p_list, i_depth);
+        i_depth += 1;
+    }
+    p
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_rowset_forest_test(
+    mut p_tree: *const RowSetEntry,
+    i_rowid: i64,
+) -> i32 {
+    while !p_tree.is_null() {
+        let mut p = (*p_tree).p_left as *const RowSetEntry;
+        while !p.is_null() {
+            let v = (*p).v;
+            if v < i_rowid {
+                p = (*p).p_right as *const RowSetEntry;
+            } else if v > i_rowid {
+                p = (*p).p_left as *const RowSetEntry;
+            } else {
+                return 1;
+            }
+        }
+        p_tree = (*p_tree).p_right as *const RowSetEntry;
+    }
+    0
+}
+
+unsafe extern "C" {
+    fn danger_btree_defrag_shim(p_page: *mut c_void, min_frags: i32) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_btree_cell_size_check(
+    p_page: *mut c_void,
+    data: *const u8,
+    cell_offset: i32,
+    n_cell: i32,
+    usable_size: i32,
+    leaf: i32,
+) -> i32 {
+    let i_cell_first = cell_offset + 2 * n_cell;
+    let i_cell_last = usable_size - 4 - if leaf == 0 { 1 } else { 0 };
+    let mut i = 0i32;
+    while i < n_cell {
+        let pc = get_be16(data.add((cell_offset + i * 2) as usize));
+        if pc < i_cell_first || pc > i_cell_last {
+            return 11;
+        }
+        let sz = danger_btree_cell_size(p_page, data.add(pc as usize)) as i32;
+        if pc + sz > usable_size {
+            return 11;
+        }
+        i += 1;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_btree_allocate_space(
+    p_page: *mut c_void,
+    data: *mut u8,
+    hdr: i32,
+    cell_offset: i32,
+    n_cell: i32,
+    usable_size: i32,
+    n_free: i32,
+    n_byte: i32,
+    out_idx: *mut i32,
+) -> i32 {
+    let gap = cell_offset + 2 * n_cell;
+    let mut top = get_be16(data.add((hdr + 5) as usize));
+    if gap > top {
+        if top == 0 && usable_size == 65536 {
+            top = 65536;
+        } else {
+            return 11;
+        }
+    } else if top > usable_size {
+        return 11;
+    }
+
+    if (*data.add((hdr + 2) as usize) != 0 || *data.add((hdr + 1) as usize) != 0) && gap + 2 <= top {
+        let mut rc = 0i32;
+        let p_space = danger_page_find_slot(data, hdr, usable_size, n_byte, &mut rc);
+        if !p_space.is_null() {
+            let g2 = (p_space as usize - data as usize) as i32;
+            *out_idx = g2;
+            if g2 <= gap {
+                return 11;
+            }
+            return 0;
+        } else if rc != 0 {
+            return rc;
+        }
+    }
+
+    if gap + 2 + n_byte > top {
+        let avail = n_free - (2 + n_byte);
+        let min_frags = if avail < 4 { avail } else { 4 };
+        let rc = danger_btree_defrag_shim(p_page, min_frags);
+        if rc != 0 {
+            return rc;
+        }
+        top = get_be16(data.add((hdr + 5) as usize));
+        if top == 0 {
+            top = 65536;
+        }
+    }
+
+    top -= n_byte;
+    put_be16(data.add((hdr + 5) as usize), top);
+    *out_idx = top;
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_pager_cksum(
+    mut cksum: u32,
+    page_size: i32,
+    a_data: *const u8,
+) -> u32 {
+    let mut i = page_size - 200;
+    while i > 0 {
+        cksum = cksum.wrapping_add(*a_data.add(i as usize) as u32);
+        i -= 200;
+    }
+    cksum
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_vdbe_filter_hash(
+    a_mem: *const u8,
+    mem_stride: usize,
+    p3: i32,
+    n_col: i32,
+) -> u64 {
+    const MEM_INT_REAL: u16 = 0x0020;
+    let mut h = 0u64;
+    let mut i = p3;
+    let mx = p3 + n_col;
+    while i < mx {
+        let p = a_mem.add((i as usize) * mem_stride) as *const MemPrefix;
+        let flags = (*p).flags;
+        if (flags & (MEM_INT | MEM_INT_REAL)) != 0 {
+            h = h.wrapping_add((*p).u as u64);
+        } else if (flags & MEM_REAL) != 0 {
+            let r = f64::from_bits((*p).u as u64);
+            h = h.wrapping_add(danger_real_to_i64(r) as u64);
+        } else if (flags & MEM_STR) != 0 {
+            let n = (*p).n;
+            h = h.wrapping_add(n as u64);
+            if n >= 8 {
+                let mut x = 0u64;
+                std::ptr::copy_nonoverlapping((*p).z, (&mut x) as *mut u64 as *mut u8, 8);
+                h = h.wrapping_add(x);
+                std::ptr::copy_nonoverlapping(
+                    (*p).z.add((n - 8) as usize),
+                    (&mut x) as *mut u64 as *mut u8,
+                    8,
+                );
+                h = h.wrapping_add(x);
+            } else if n > 0 {
+                let mut x = 0u64;
+                std::ptr::copy_nonoverlapping((*p).z, (&mut x) as *mut u64 as *mut u8, n as usize);
+                h = h.wrapping_add(x);
+            }
+        } else if (flags & MEM_BLOB) != 0 {
+            let n = (*p).n;
+            if n > 0 {
+                let mut x = 0u64;
+                let cp = if n < 8 { n as usize } else { 8usize };
+                std::ptr::copy_nonoverlapping((*p).z, (&mut x) as *mut u64 as *mut u8, cp);
+                h = h.wrapping_add(x);
+            }
+            h = h.wrapping_add(n as u64);
+            if (flags & MEM_ZERO) != 0 {
+                h = h.wrapping_add(((*p).u as i32) as u64);
+            }
+        }
+        i += 1;
+    }
+    h
+}

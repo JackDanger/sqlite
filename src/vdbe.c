@@ -700,7 +700,15 @@ static Mem *out2Prerelease(Vdbe *p, VdbeOp *pOp){
 ** collating sequence for TEXT is BINARY. Hence, Bloom filters that use this
 ** hash will not work for look-ups that use any other collating sequence.
 */
+#ifdef SQLITE_DANGER
+extern u64 danger_vdbe_filter_hash(const void *aMem, size_t memStride, int p3, int nCol);
+#endif
+
 static u64 filterHash(const Mem *aMem, const Op *pOp){
+#ifdef SQLITE_DANGER
+  assert( pOp->p4type==P4_INT32 );
+  return danger_vdbe_filter_hash(aMem, sizeof(Mem), pOp->p3, pOp->p4.i);
+#else
   int i, mx;
   u64 h = 0;
 
@@ -736,6 +744,7 @@ static u64 filterHash(const Mem *aMem, const Op *pOp){
     }
   }
   return h;
+#endif
 }
 
 /*

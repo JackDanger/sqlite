@@ -2307,7 +2307,14 @@ static void pagerUnlockAndRollback(Pager *pPager){
 ** correct and the middle be corrupt.  Thus, this "checksum" scheme,
 ** though fast and simple, catches the mostly likely kind of corruption.
 */
+#ifdef SQLITE_DANGER
+extern u32 danger_pager_cksum(u32 cksumInit, int pageSize, const u8 *aData);
+#endif
+
 static u32 pager_cksum(Pager *pPager, const u8 *aData){
+#ifdef SQLITE_DANGER
+  return danger_pager_cksum(pPager->cksumInit, pPager->pageSize, aData);
+#else
   u32 cksum = pPager->cksumInit;         /* Checksum value to return */
   int i = pPager->pageSize-200;          /* Loop counter */
   while( i>0 ){
@@ -2315,6 +2322,7 @@ static u32 pager_cksum(Pager *pPager, const u8 *aData){
     i -= 200;
   }
   return cksum;
+#endif
 }
 
 /*

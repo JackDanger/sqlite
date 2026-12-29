@@ -1938,7 +1938,35 @@ static u8 *pageFindSlot(MemPage *pPg, int nByte, int *pRc){
 ** allocation is being made in order to insert a new cell, so we will
 ** also end up needing a new cell pointer.
 */
+#ifdef SQLITE_DANGER
+extern int danger_btree_cell_size_check(
+  void *pPage, const u8 *data, int cellOffset, int nCell, int usableSize, int leaf
+);
+extern int danger_btree_allocate_space(
+  void *pPage, u8 *data, int hdr, int cellOffset, int nCell,
+  int usableSize, int nFree, int nByte, int *pIdx
+);
+int danger_btree_defrag_shim(void *pPage, int minFrags){
+  return defragmentPage((MemPage*)pPage, minFrags);
+}
+#endif
+
 static SQLITE_INLINE int allocateSpace(MemPage *pPage, int nByte, int *pIdx){
+#ifdef SQLITE_DANGER
+  int rc;
+  assert( sqlite3PagerIswriteable(pPage->pDbPage) );
+  assert( pPage->pBt );
+  assert( sqlite3_mutex_held(pPage->pBt->mutex) );
+  assert( nByte>=0 );
+  assert( pPage->nFree>=nByte );
+  assert( pPage->nOverflow==0 );
+  assert( nByte < (int)(pPage->pBt->usableSize-8) );
+  rc = danger_btree_allocate_space(
+    pPage, pPage->aData, pPage->hdrOffset, pPage->cellOffset, pPage->nCell,
+    (int)pPage->pBt->usableSize, pPage->nFree, nByte, pIdx
+  );
+  return rc==11 ? SQLITE_CORRUPT_PAGE(pPage) : rc;
+#else
   const int hdr = pPage->hdrOffset;    /* Local cache of pPage->hdrOffset */
   u8 * const data = pPage->aData;      /* Local cache of pPage->aData */
   int top;                             /* First byte of cell content area */
@@ -2022,6 +2050,7 @@ static SQLITE_INLINE int allocateSpace(MemPage *pPage, int nByte, int *pIdx){
   assert( top+nByte <= (int)pPage->pBt->usableSize );
   *pIdx = top;
   return SQLITE_OK;
+#endif
 }
 
 /*
@@ -2320,6 +2349,17 @@ static int btreeComputeFreeSpace(MemPage *pPage){
 ** leave the page uninitialized if any problems are found.
 */
 static SQLITE_NOINLINE int btreeCellSizeCheck(MemPage *pPage){
+#ifdef SQLITE_DANGER
+  int rc = danger_btree_cell_size_check(
+    pPage, pPage->aData, pPage->cellOffset, pPage->nCell,
+    (int)pPage->pBt->usableSize, pPage->leaf
+  );
+  if( rc ){
+    pPage->isInit = 0;
+    return SQLITE_CORRUPT_PAGE(pPage);
+  }
+  return SQLITE_OK;
+#else
   int iCellFirst;    /* First allowable cell or freeblock offset */
   int iCellLast;     /* Last possible cell or freeblock offset */
   int i;             /* Index into the cell pointer array */
@@ -2351,6 +2391,7 @@ static SQLITE_NOINLINE int btreeCellSizeCheck(MemPage *pPage){
     }
   }
   return SQLITE_OK;
+#endif
 }
 
 /*

@@ -238,10 +238,22 @@ void sqlite3RowSetInsert(RowSet *p, i64 rowid){
 ** The input lists are connected via pRight pointers and are
 ** assumed to each already be in sorted order.
 */
+#ifdef SQLITE_DANGER
+extern struct RowSetEntry *danger_rowset_merge(struct RowSetEntry *pA, struct RowSetEntry *pB);
+extern struct RowSetEntry *danger_rowset_sort(struct RowSetEntry *pIn);
+extern void danger_rowset_tree_to_list(struct RowSetEntry *pIn, struct RowSetEntry **ppFirst, struct RowSetEntry **ppLast);
+extern struct RowSetEntry *danger_rowset_list_to_tree(struct RowSetEntry *pList);
+extern int danger_rowset_forest_test(const struct RowSetEntry *pForest, i64 iRowid);
+#endif
+
 static struct RowSetEntry *rowSetEntryMerge(
   struct RowSetEntry *pA,    /* First sorted list to be merged */
   struct RowSetEntry *pB     /* Second sorted list to be merged */
 ){
+#ifdef SQLITE_DANGER
+  assert( pA!=0 && pB!=0 );
+  return danger_rowset_merge(pA, pB);
+#else
   struct RowSetEntry head;
   struct RowSetEntry *pTail;
 
@@ -267,6 +279,7 @@ static struct RowSetEntry *rowSetEntryMerge(
     }
   }
   return head.pRight;
+#endif
 }
 
 /*
@@ -274,6 +287,9 @@ static struct RowSetEntry *rowSetEntryMerge(
 ** increasing v.
 */
 static struct RowSetEntry *rowSetEntrySort(struct RowSetEntry *pIn){
+#ifdef SQLITE_DANGER
+  return danger_rowset_sort(pIn);
+#else
   unsigned int i;
   struct RowSetEntry *pNext, *aBucket[40];
 
@@ -294,6 +310,7 @@ static struct RowSetEntry *rowSetEntrySort(struct RowSetEntry *pIn){
     pIn = pIn ? rowSetEntryMerge(pIn, aBucket[i]) : aBucket[i];
   }
   return pIn;
+#endif
 }
 
 
@@ -307,6 +324,11 @@ static void rowSetTreeToList(
   struct RowSetEntry **ppFirst,    /* Write head of the output list here */
   struct RowSetEntry **ppLast      /* Write tail of the output list here */
 ){
+#ifdef SQLITE_DANGER
+  assert( pIn!=0 );
+  danger_rowset_tree_to_list(pIn, ppFirst, ppLast);
+  assert( (*ppLast)->pRight==0 );
+#else
   assert( pIn!=0 );
   if( pIn->pLeft ){
     struct RowSetEntry *p;
@@ -321,6 +343,7 @@ static void rowSetTreeToList(
     *ppLast = pIn;
   }
   assert( (*ppLast)->pRight==0 );
+#endif
 }
 
 
@@ -374,6 +397,10 @@ static struct RowSetEntry *rowSetNDeepTree(
 ** as deep as it needs to be in order to contain the entire list.
 */
 static struct RowSetEntry *rowSetListToTree(struct RowSetEntry *pList){
+#ifdef SQLITE_DANGER
+  assert( pList!=0 );
+  return danger_rowset_list_to_tree(pList);
+#else
   int iDepth;           /* Depth of the tree so far */
   struct RowSetEntry *p;       /* Current tree root */
   struct RowSetEntry *pLeft;   /* Left subtree */
@@ -390,6 +417,7 @@ static struct RowSetEntry *rowSetListToTree(struct RowSetEntry *pList){
     p->pRight = rowSetNDeepTree(&pList, iDepth);
   }
   return p;
+#endif
 }
 
 /*
@@ -486,6 +514,9 @@ int sqlite3RowSetTest(RowSet *pRowSet, int iBatch, sqlite3_int64 iRowid){
   /* Test to see if the iRowid value appears anywhere in the forest.
   ** Return 1 if it does and 0 if not.
   */
+#ifdef SQLITE_DANGER
+  return danger_rowset_forest_test(pRowSet->pForest, iRowid);
+#else
   for(pTree = pRowSet->pForest; pTree; pTree=pTree->pRight){
     p = pTree->pLeft;
     while( p ){
@@ -499,4 +530,5 @@ int sqlite3RowSetTest(RowSet *pRowSet, int iBatch, sqlite3_int64 iRowid){
     }
   }
   return 0;
+#endif
 }
