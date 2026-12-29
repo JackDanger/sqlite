@@ -9,10 +9,11 @@ C implementations, and the SQL engine does not yet run in Danger.
 |---|---|---|---|
 | Rollback-journal admission, pending, reader drain and exclusive lock | `src/os_unix.c:unixLock` | [`vfs/rollback_lock.dg`](vfs/rollback_lock.dg) | check passes; 4 expectations pass; audit strong, 36/36 mutations closed |
 | Pager writer phases and serialized connections | `src/pager.c`, `src/btree.c` | [`pager/transition.dg`](pager/transition.dg) | check passes; 6 expectations pass; audit strong, 7/7 mutations closed |
-| WAL read marks, writer lock, checkpoint and restart | `src/wal.c`, `src/wal.h` | in progress | — |
-| Shared-cache table and schema locks | `src/sharedcache.c`, `src/btmutex.c` | in progress | — |
-| Online backup coordination with source and destination connections | `src/backup.c` | in progress | — |
+| WAL reader marks, writer exclusion and checkpoint bound | `src/wal.c`, `src/wal.h` | [`wal/protocol.dg`](wal/protocol.dg) | check passes; 6 expectations pass; audit strong, 38/38 mutations closed |
+| Shared-cache table locks and read-uncommitted exception | `src/sharedcache.c`, `src/btmutex.c` | [`shared_cache/table_locks.dg`](shared_cache/table_locks.dg) | check passes; 8 expectations pass; audit strong, 16/16 mutations closed |
+| Online backup source/destination lock order and page refresh | `src/backup.c` | [`backup/step_update.dg`](backup/step_update.dg) | check passes; 4 expectations pass; audit strong, 17/17 mutations closed |
 | Multi-B-tree lock ordering in a multi-database connection | `src/btmutex.c:sqlite3BtreeEnterAll` | [`mutex/btree_order.dg`](mutex/btree_order.dg) | check/test/audit strong, 4/4 mutations closed |
+| Multi-B-tree mutex acquisition order | `src/btmutex.c:sqlite3BtreeEnterAll` | [`mutex/btree_order.dg`](mutex/btree_order.dg) | check passes; 4 expectations pass; audit strong, 4/4 mutations closed |
 | Global and per-connection mutex behavior, recursive enter ordering | `src/mutex*.c`, `src/btmutex.c`, `src/main.c` | not yet modeled | — |
 | Page-cache coordination and shrink/purge | `src/pcache1.c`, `src/pcache.c` | not yet modeled | — |
 | Unlock notification and deadlock detection | `src/notify.c` | not yet modeled | — |

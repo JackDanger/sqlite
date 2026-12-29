@@ -24,5 +24,7 @@ proc connection[i in 0..WORKERS] {
     }
 }
 
+property both_connections_finish: always eventually connection[0].done() && connection[1].done();
+
 expect [] => pass;
 expect [own_database_order] => deadlock;
