@@ -17,6 +17,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Online backup source/destination lock order and page refresh | `src/backup.c` | [`backup/step_update.dg`](backup/step_update.dg) | check passes; 4 expectations pass; audit strong, 17/17 mutations closed |
 | Multi-B-tree lock ordering in a multi-database connection | `src/btmutex.c:sqlite3BtreeEnterAll` | [`mutex/btree_order.dg`](mutex/btree_order.dg) | check/test/audit strong, 4/4 mutations closed |
 | Global initialization/shutdown and recursive master mutex lifecycle | `src/main.c:sqlite3_initialize`, `src/main.c:sqlite3_shutdown`, `src/mutex*.c` | [`mutex/global.dg`](mutex/global.dg) | check passes; 6 expectations pass; audit strong, 24/24 mutations closed |
+| Recursive mutex owner depth and try-lock exclusion | `src/mutex_unix.c:pthreadMutexTry/Leave`, `src/mutex_w32.c:winMutexTry/Leave`, `src/mutex.c` | [`mutex/recursive_contract.dg`](mutex/recursive_contract.dg) | check passes; 6 expectations pass; audit strong, 74/74 mutations closed |
 | Connection API call serialization and close coordination | `src/main.c:sqlite3SafetyCheckOk`, `src/mutex.c`, `src/sqliteInt.h:sqlite3_mutex` | [`connection/api_mutex.dg`](connection/api_mutex.dg) | check passes; 6 expectations pass; audit strong, 47/47 mutations closed |
 | Heap alarm unlock and hard-limit recheck | `src/malloc.c:sqlite3MallocAlarm`, `mallocWithAlarm` | [`allocator/hard_limit_alarm.dg`](allocator/hard_limit_alarm.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed; proof settles all claims |
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
@@ -30,6 +31,24 @@ C implementations, and the SQL engine does not yet run in Danger.
 Run every checked model together with `danger/verify-models.sh`. Set
 `DANGER=/path/to/current/danger` when the `danger` on `PATH` is older than
 the current language features.
+
+## Remaining concurrency surfaces
+
+An independent source review found these core areas still unmodeled:
+
+- Cross-thread interrupt publication and statement reset/completion in
+  `src/main.c`, `src/vdbeapi.c` and `src/util.c`.
+- Named shared in-memory database open/close and final-removal coordination in
+  `src/memdb.c`.
+- Global PRNG serialization in `src/random.c` and automatic extension registry
+  mutation/iteration in `src/loadext.c`.
+- POSIX inode lock promotion, downgrade and release paths in `src/os_unix.c`.
+- Shared status and memory accounting in `src/status.c`.
+
+Bundled extension surfaces remain too: the `ext/vec1` worker pool, RBU VFS
+mutexes, and asynchronous OPFS workers under `ext/wasm/api`. A reviewed source
+path is not covered until a model or a documented reason for excluding it is
+added here.
 
 ## Possible SQLite bugs
 
