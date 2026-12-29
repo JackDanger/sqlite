@@ -5293,6 +5293,16 @@ static int assertLockingArrayOk(unixShmNode *pShmNode){
 }
 #endif /* !defined(SQLITE_WASI) && !defined(SQLITE_OMIT_WAL) */
 
+#ifdef SQLITE_DANGER
+_Static_assert(SQLITE_SHM_UNLOCK==1 && SQLITE_SHM_SHARED==4 && SQLITE_BUSY==5
+               && SQLITE_SHM_NLOCK<=16, "Danger WAL lock constants");
+extern int danger_shm(void*, int*, u16*, u16*, int, int, int, unsigned);
+int danger_os_lock(void *file, int op, int offset, int len){
+  int mode = op==0 ? F_UNLCK : (op==1 ? F_RDLCK : F_WRLCK);
+  return unixShmSystemLock((unixFile*)file, mode, UNIX_SHM_BASE+offset, len);
+}
+#endif
+
 /*
 ** Change the lock state for a shared-memory segment.
 **
@@ -5403,6 +5413,12 @@ static int unixShmLock(
 #endif
 
     if( ALWAYS(rc==SQLITE_OK) ){
+#ifdef SQLITE_DANGER
+      assert( (p->exclMask & p->sharedMask)==0 );
+      assert( !(flags & SQLITE_SHM_SHARED) || n==1 );
+      rc = danger_shm(pDbFd, &aLock[ofst], &p->sharedMask, &p->exclMask,
+                      ofst, n, flags, mask);
+#else
       if( flags & SQLITE_SHM_UNLOCK ){
         /* Case (a) - unlock.  */
         int bUnlock = 1;
@@ -5476,6 +5492,7 @@ static int unixShmLock(
           }
         }
       }
+#endif
       assert( assertLockingArrayOk(pShmNode) );
     }
 

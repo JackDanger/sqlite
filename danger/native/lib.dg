@@ -183,3 +183,56 @@ pub unsafe extern "C" fn danger_downgrade(mut node: *mut TableLock) {
         node = (*node).next;
     }
 }
+
+// unixShmLock holds the node or slot mutexes. slots starts at the first
+// requested byte. Each slot is -1 for exclusive or counts local readers.
+// Commit connection masks only after successful kernel transitions.
+unsafe extern "C" {
+    fn danger_os_lock(file: *mut c_void, op: i32, offset: i32, len: i32) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_shm(
+    file: *mut c_void, slots: *mut i32, shared: *mut u16, exclusive: *mut u16,
+    offset: i32, len: i32, flags: i32, bits: u32,
+) -> i32 {
+    let mask = bits as u16;
+    let unlock = flags & 1 != 0;
+    let reader = flags & 4 != 0;
+    if unlock && reader && *slots > 1 {
+        *slots -= 1;
+        *shared &= !mask;
+        return 0;
+    }
+    if !unlock && reader {
+        if *slots < 0 { return 5; }
+        if *slots == 0 {
+            let rc = danger_os_lock(file, 1, offset, len);
+            if rc != 0 { return rc; }
+        }
+        *slots += 1;
+        *shared |= mask;
+        return 0;
+    }
+    if !unlock {
+        let mut i = 0;
+        while i < len {
+            if *slots.add(i as usize) != 0 { return 5; }
+            i += 1;
+        }
+    }
+    let rc = danger_os_lock(file, if unlock { 0 } else { 2 }, offset, len);
+    if rc != 0 { return rc; }
+    if unlock {
+        *shared &= !mask;
+        *exclusive &= !mask;
+    } else {
+        *exclusive |= mask;
+    }
+    let mut i = 0;
+    while i < len {
+        *slots.add(i as usize) = if unlock { 0 } else { -1 };
+        i += 1;
+    }
+    0
+}

@@ -104,3 +104,19 @@ generated breaks closed.
 The snapshot-open model passed with Danger `67401ecc9d262cfc8d0d20a319c2fedba9de1c29`:
 `check` settled 16 claims, `test` passed 8/8 cases, `audit` was strong with
 28/28 generated breaks closed, and `prove` settled every claim.
+
+## Native Unix shared-memory locks
+
+With SQLITE_DANGER, unixShmLock passes the actual slot array and the
+connection's shared and exclusive masks to danger_shm in ../native/lib.dg.
+SQLite keeps the node or slot mutexes held across this call. The Danger
+function checks sibling conflicts, counts same-process readers, and invokes
+danger_os_lock for the first reader, last reader and exclusive range changes.
+A failed system call returns its SQLite error before publishing local changes.
+The C wrapper maps the operation to the platform's fcntl constants. SQLite
+retains the mutex ordering, timeout behavior and OS error handling.
+
+Z3 5.5.0 settled all claims in shm_lock_compat.dg. The bounded scenario has
+two local readers and one exclusive checkpoint request on a single slot.
+It does not prove the range loop, syscall failure behavior, C pointer
+validity, or the correctness of the kernel or Windows lock implementation.

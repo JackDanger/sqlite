@@ -3,7 +3,7 @@
 The checkout contains the complete SQLite upstream source at commit
 `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`. The `.dg` files below are
 executable concurrency models of selected protocols. The optional [native build](native/lib.dg) replaces the automatic extension
-lookup, registration, cancellation and reset critical sections in SQLite. It also runs 64-bit global status updates and snapshots in Danger. It also manages the shared-cache table lock list. The remaining SQL engine runs in C.
+lookup, registration, cancellation and reset critical sections in SQLite. It also runs 64-bit global status updates and snapshots in Danger. Danger manages the shared-cache table lock list and Unix WAL slot transitions. The remaining SQL engine runs in C.
 Run `bench/build-native.sh /tmp/sqlite-pair --functional` to build both configurations.
 Omit `--functional` for the release MIR and LLVM build on arm64 macOS. The registry model
 checks an abstraction and does not prove the FFI implementation.
@@ -13,7 +13,7 @@ checks an abstraction and does not prove the FFI implementation.
 | Rollback-journal admission, pending, reader drain and exclusive lock | `src/os_unix.c:unixLock` | [`vfs/rollback_lock.dg`](vfs/rollback_lock.dg) | check passes; 4 expectations pass; audit strong, 36/36 mutations closed |
 | Pager writer phases and serialized connections | `src/pager.c`, `src/btree.c` | [`pager/transition.dg`](pager/transition.dg) | check passes; 6 expectations pass; audit strong, 7/7 mutations closed |
 | WAL reader marks, writer exclusion and checkpoint bound | `src/wal.c`, `src/wal.h` | [`wal/protocol.dg`](wal/protocol.dg) | check passes; 6 expectations pass; audit strong, 38/38 mutations closed |
-| WAL shared-memory read-slot compatibility and checkpoint exclusion | `src/os_unix.c:unixShmLock`, `src/wal.c:walLockShared/Exclusive` | [`wal/shm_lock_compat.dg`](wal/shm_lock_compat.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed |
+| WAL shared-memory read-slot compatibility and checkpoint exclusion | `src/os_unix.c:unixShmLock`, `src/wal.c:walLockShared/Exclusive` | [`wal/shm_lock_compat.dg`](wal/shm_lock_compat.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed; proof settles all model claims |
 | WAL restart/truncate checkpoint barrier and reader generation pins | `src/wal.c:walCheckpoint`, `walRestartHdr` | [`wal/restart_checkpoint.dg`](wal/restart_checkpoint.dg) | check passes; 6 expectations pass; audit strong, 24/24 mutations closed |
 | Snapshot validation and read-transaction adoption under checkpoint guard | `src/main.c:sqlite3_snapshot_open`, `src/wal.c:walBeginReadTransaction`, `sqlite3WalSnapshotCheck` | [`wal/snapshot_open.dg`](wal/snapshot_open.dg) | check passes; 8 expectations pass; audit strong, 28/28 mutations closed; proof settles all claims |
 | Shared-cache table locks and read-uncommitted exception | `src/btree.c`, `src/btmutex.c` | [`shared_cache/table_locks.dg`](shared_cache/table_locks.dg) | check passes; 8 expectations pass; audit strong, 16/16 mutations closed |

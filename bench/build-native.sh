@@ -27,20 +27,20 @@ for variant in upstream danger; do
     set -- -DSQLITE_DANGER "$archive"
   fi
   cc $lto -O2 -I. -c sqlite3.c ${1:-} -o "$variant.o"
-  for src in "$root/test/speedtest1.c" "$root/bench/opens.c" "$root/bench/status.c" "$root/bench/shared.c"; do
+  for src in "$root/bench/wal.c" "$root/test/speedtest1.c" "$root/bench/opens.c" "$root/bench/status.c" "$root/bench/shared.c"; do
     cc $lto -O2 -I. "$src" "$variant.o" "$@" -lm -lpthread -o "$variant-$(basename "$src" .c)"
   done
 done
-for executable in danger-shared danger-status danger-opens danger-speedtest1; do
+for executable in danger-wal danger-shared danger-status danger-opens danger-speedtest1; do
   # LTO may eliminate every call by inlining. Check exports before linking.
   inspect=$executable
   if [ -n "$lto" ]; then inspect=$archive; fi
   nm "$inspect" > "$executable.symbols"
-  for symbol in conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
+  for symbol in shm conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
     grep -Eq " T _?danger_${symbol}$" "$executable.symbols" || exit 1
   done
 done
 ./danger-opens
 ./danger-opens mixed
 if [ "${functional}" = yes ]; then exit 0; fi
-shasum -a 256 upstream-shared danger-shared upstream-status danger-status upstream-opens danger-opens upstream-speedtest1 danger-speedtest1 > llvm-release.ready
+shasum -a 256 upstream-wal danger-wal upstream-shared danger-shared upstream-status danger-status upstream-opens danger-opens upstream-speedtest1 danger-speedtest1 > llvm-release.ready

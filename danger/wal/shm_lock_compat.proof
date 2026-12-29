@@ -1,0 +1,34 @@
+// Helper facts for shm_lock_compat.dg, written by `danger prove shm_lock_compat.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof count_matches_reader_holders {
+    fact !(Reader[0].at("start") || Reader[0].at("lock table = locks", 1)) || !locks.reader0;
+    fact forall a in 0..2 { !Reader[a].at("lock table = locks", 1) || !Reader[a].held };
+    fact !Reader[0].at("lock table = locks", 2) || locks.reader0;
+    fact !(Reader[1].at("start") || Reader[1].at("lock table = locks", 1)) || !locks.reader1;
+    fact !Reader[1].at("lock table = locks", 2) || locks.reader1;
+}
+
+proof shared_and_exclusive_never_coexist {
+}
+
+proof exclusive_excludes_each_reader {
+    fact !(Reader[0].at("start") || Reader[0].at("lock table = locks", 1)) || !locks.reader0;
+    fact forall a in 0..2 { !Reader[a].at("lock table = locks", 1) || !Reader[a].held };
+    fact !Reader[0].at("lock table = locks", 2) || locks.reader0;
+    fact !(Reader[1].at("start") || Reader[1].at("lock table = locks", 1)) || !locks.reader1;
+    fact !Reader[1].at("lock table = locks", 2) || locks.reader1;
+}
+
+proof busy_means_a_shared_reader_existed {
+}
+
+proof no_negative_or_overfull_reader_count {
+    fact !(Reader[0].at("start") || Reader[0].at("lock table = locks", 1)) || !locks.reader0;
+    fact forall a in 0..2 { !Reader[a].at("lock table = locks", 1) || !Reader[a].held };
+    fact !Reader[0].at("lock table = locks", 2) || locks.reader0;
+    fact !(Reader[1].at("start") || Reader[1].at("lock table = locks", 1)) || !locks.reader1;
+    fact !Reader[1].at("lock table = locks", 2) || locks.reader1;
+}
