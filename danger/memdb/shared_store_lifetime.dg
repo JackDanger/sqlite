@@ -1,0 +1,98 @@
+// Shared named memdb stores are found and refcounted under STATIC_VFS1.
+// Final close unlinks the store while holding STATIC_VFS1 and its store
+// mutex, then decrements the last reference and frees it. A later open may
+// create a new store for the same name after the old one is unlinked.
+// Source: src/memdb.c:memdbOpen, memdbClose, and MemFS access rules.
+
+variant free_before_unlink;
+variant skip_final_unlink;
+
+struct Registry {
+    published: bool,
+    generation: u8,
+}
+
+struct Store {
+    generation: u8,
+    references: u8,
+    live: bool,
+}
+
+shared registry: Mutex<Registry> level 2 = Registry {
+    published: true,
+    generation: 1,
+};
+shared store: Mutex<Store> level 1 = Store {
+    generation: 1,
+    references: 1,
+    live: true,
+};
+shared stale_open: bool = false;
+shared opened_existing: bool = false;
+shared opened_new_generation: bool = false;
+
+proc CloseLastReference {
+    if free_before_unlink {
+        // Broken order: free the last store reference before removing the
+        // registry entry. An open can still discover the dead object by name.
+        lock object = store {
+            object.references -= 1;
+            if object.references == 0 {
+                object.live = false;
+            }
+        }
+        lock names = registry {
+            names.published = false;
+        }
+    } else {
+        // memdbClose holds STATIC_VFS1 and p->pMutex while deciding and
+        // unlinking the final registry entry, before the zero-ref free.
+        lock names = registry {
+            lock object = store {
+                if object.references == 1 && !skip_final_unlink {
+                    names.published = false;
+                }
+                object.references -= 1;
+                if object.references == 0 {
+                    object.live = false;
+                }
+            }
+        }
+    }
+}
+
+proc OpenSameName {
+    lock names = registry {
+        if names.published {
+            lock object = store {
+                if object.live {
+                    object.references += 1;
+                    store opened_existing = true;
+                } else {
+                    store stale_open = true;
+                }
+            }
+        } else {
+            lock object = store {
+                object.generation += 1;
+                object.references = 1;
+                object.live = true;
+                names.generation = object.generation;
+                names.published = true;
+                store opened_new_generation = true;
+            }
+        }
+    }
+}
+
+invariant registry_never_publishes_a_freed_store: !registry.published || store.live;
+invariant open_never_returns_a_freed_store: !stale_open;
+invariant reused_name_gets_a_new_generation: !opened_new_generation || registry.generation == store.generation;
+invariant published_name_matches_live_generation: !registry.published || (store.live && registry.generation == store.generation);
+invariant opened_existing_store_stays_live: !opened_existing || store.live;
+invariant surviving_existing_handle_stays_registered: !(CloseLastReference[0].done() && OpenSameName[0].done() && store.generation == 1) || (opened_existing && registry.published && store.live && store.references == 1);
+invariant recreated_store_is_recorded: !(CloseLastReference[0].done() && OpenSameName[0].done() && registry.generation == 2) || opened_new_generation;
+
+expect [] => pass;
+expect [free_before_unlink] => violates registry_never_publishes_a_freed_store;
+expect [skip_final_unlink] => violates registry_never_publishes_a_freed_store;
