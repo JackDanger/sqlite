@@ -89,11 +89,13 @@ for name, result, params in [
     s = re.sub(symbol, '@danger_'+name,s)
 if os.getenv('SQLITE_DANGER_LTO') == '1':
     # Only force-inline tiny leaf helpers so LTO does not cascade-inline into sqlite3VdbeExec.
-    s = re.sub(r'^(define .*@danger_(?:status_up|status_down|status_peak|bt_|pin|unpin|varint_len|interrupt_|vdbe_|heap_alarm|mem_lock|mem_unlock)\(.*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
+    s = re.sub(r'^(define .*@danger_(?:status_|bt_|pin|unpin|varint_len|interrupt_|vdbe_|heap_alarm|mem_lock|mem_unlock)\(.*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
 p.write_text(s)
 PY
 flags=()
 if [[ ${SQLITE_DANGER_LTO:-0} == 1 ]]; then flags=(-flto); fi
 clang -O3 ${flags[@]+"${flags[@]}"} -c "$out/registry.ll" -o "$out/registry.o"
-nm -u "$out/registry.o" > "$out/registry.imports"
+nm_bin=${NM:-nm}
+if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/nm ]; then nm_bin=/usr/bin/nm; fi
+"$nm_bin" -u "$out/registry.o" > "$out/registry.imports"
 if grep -E 'rattle|unsupported' "$out/registry.imports"; then exit 1; fi

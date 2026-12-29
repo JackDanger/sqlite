@@ -328,14 +328,15 @@ Paired alternating medians on Apple M1 Pro (release MIR + LLVM LTO):
 
 | Workload | Stock SQLite | Danger SQLite | Delta |
 |---|---:|---:|---:|
-| `speedtest1 main` (file-backed, 12 pairs, SQL) | 0.442 s | 0.441 s | -0.23% (8/12 wins) |
-| `speedtest1 main` (`:memory:`, 8 pairs) | 0.3720 s | 0.3717 s | -0.08% |
-| `speedtest1 cte` (file-backed, 12 pairs, SQL) | 0.240 s | 0.241 s | +0.42% |
-| `sort` (4 workers) | 0.0585 s | 0.0572 s | -2.22% |
-| `wal` (file-backed, 2 writers + snapshot) | 0.0702 s | 0.0688 s | -1.99% |
-| `backup` (400 pairs, WAL) | 0.0470 s | 0.0465 s | -1.06% |
-| `bitvec` (builtin test 100..500k bits) | 0.0166 s | 0.0165 s | -0.60% |
-| `memdb` (1,000 busy retries + 4,000 opens) | 0.0939 s | 0.0945 s | +0.64% |
-| `notify` (1,000 rounds × 20 waiters) | 0.0235 s | 0.0237 s | +0.85% |
-| `shared attached` (20,000 opposite joins) | 0.0476 s | 0.0481 s | +1.05% |
-| `heap` (4 threads × 20,000 alloc/grow/free) | 0.0326 s | 0.0332 s | +1.84% |
+| `speedtest1 main` (file-backed, 12 pairs, SQL) | 0.564 s | **0.528 s** | **-6.38%** |
+| `speedtest1 cte` (file-backed, 12 pairs, SQL) | 0.256 s | **0.254 s** | **-0.78%** (8/12 wins) |
+| `bitvec` (builtin test 100..500k bits) | 0.0242 s | **0.0232 s** | **-4.13%** |
+| `random` (4 threads × 60,000 draws) | 0.0567 s | **0.0565 s** | **-0.35%** |
+| `heap` (4 threads × 20,000 alloc/grow/free) | 0.0369 s | **0.0303 s** | **-17.89%** |
+| `sort` (4 workers) | 0.1191 s | **0.1155 s** | **-3.02%** |
+| `sort fallback` (forced inline) | 0.1308 s | **0.1191 s** | **-8.94%** |
+| `cache` (4 readers × 32 scans) | 0.0932 s | **0.0731 s** | **-21.57%** |
+| `shared` (10,000 conflict/retry cycles) | 0.1211 s | **0.0993 s** | **-18.00%** |
+| `shared attached` (20,000 opposite joins) | 0.0674 s | **0.0631 s** | **-6.38%** |
+| `status` (200,000 alloc/snapshot/free) | 0.0400 s | **0.0356 s** | **-11.00%** |
+| `opens mixed` (40,000 opens + 10,000 updates) | 0.2566 s | **0.2527 s** | **-1.52%** |
