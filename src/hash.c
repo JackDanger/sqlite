@@ -15,6 +15,51 @@
 #include "sqliteInt.h"
 #include <assert.h>
 
+#if defined(SQLITE_DANGER) && SQLITE_PTRSIZE==8 && !defined(SQLITE_EBCDIC)
+extern void danger_hash_init(Hash*);
+extern void danger_hash_clear(Hash*);
+extern void *danger_hash_find(const Hash*, const char*);
+extern void *danger_hash_insert(Hash*, const char*, void*, unsigned int);
+void *danger_sqlite_malloc(sqlite3_uint64 n){
+  return sqlite3Malloc(n);
+}
+void *danger_hash_alloc_buckets(unsigned int req, unsigned int cur, unsigned int *actual_out){
+  void *new_ht;
+#if SQLITE_MALLOC_SOFT_LIMIT>0
+  if( req*sizeof(struct _ht)>SQLITE_MALLOC_SOFT_LIMIT ){
+    req = SQLITE_MALLOC_SOFT_LIMIT/sizeof(struct _ht);
+  }
+  if( req==cur ) return 0;
+#endif
+  (void)cur;
+  sqlite3BeginBenignMalloc();
+  new_ht = sqlite3Malloc( req*sizeof(struct _ht) );
+  sqlite3EndBenignMalloc();
+  if( new_ht ){
+    *actual_out = sqlite3MallocSize(new_ht)/sizeof(struct _ht);
+  }
+  return new_ht;
+}
+void sqlite3HashInit(Hash *pNew){
+  assert( pNew!=0 );
+  danger_hash_init(pNew);
+}
+void sqlite3HashClear(Hash *pH){
+  assert( pH!=0 );
+  danger_hash_clear(pH);
+}
+void *sqlite3HashFind(const Hash *pH, const char *pKey){
+  assert( pH!=0 );
+  assert( pKey!=0 );
+  return danger_hash_find(pH, pKey);
+}
+void *sqlite3HashInsert(Hash *pH, const char *pKey, void *data){
+  assert( pH!=0 );
+  assert( pKey!=0 );
+  return danger_hash_insert(pH, pKey, data, sqlite3Config.mxHash);
+}
+#else
+
 /* Turn bulk memory into a hash table object by initializing the
 ** fields of the Hash structure.
 **
@@ -277,3 +322,4 @@ void *sqlite3HashInsert(Hash *pH, const char *pKey, void *data){
   insertElement(pH, pH->ht ? &pH->ht[new_elem->h % pH->htsize] : 0, new_elem);
   return 0;
 }
+#endif

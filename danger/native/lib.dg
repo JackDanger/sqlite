@@ -1000,3 +1000,199 @@ pub unsafe extern "C" fn danger_get_varint32(p: *const u8, v: *mut u32) -> u8 {
 pub unsafe extern "C" fn danger_varint_len(v: u64) -> i32 {
     ((70 - (v | 1).leading_zeros()) / 7) as i32
 }
+
+// Generic SQLite case-insensitive string hash table (src/hash.c, 64-bit ASCII).
+#[repr(C)]
+pub struct HashBucket {
+    count: u32,
+    chain: *mut HashElem,
+}
+#[repr(C)]
+pub struct Hash {
+    htsize: u32,
+    count: u32,
+    first: *mut HashElem,
+    ht: *mut HashBucket,
+}
+#[repr(C)]
+pub struct HashElem {
+    next: *mut HashElem,
+    prev: *mut HashElem,
+    data: *mut c_void,
+    p_key: *const u8,
+    h: u32,
+}
+unsafe extern "C" {
+    fn danger_sqlite_malloc(bytes: u64) -> *mut c_void;
+    fn danger_hash_alloc_buckets(req: u32, cur: u32, actual_out: *mut u32) -> *mut c_void;
+}
+#[inline(always)]
+unsafe fn str_hash(mut z: *const u8) -> u32 {
+    let mut h = 0u32;
+    loop {
+        let b = *z;
+        if b == 0 { return h; }
+        h = h.wrapping_add((b & 0xdf) as u32).wrapping_mul(0x9e37_79b1u32);
+        z = z.add(1);
+    }
+}
+#[inline(always)]
+fn ascii_lower(b: u8) -> u8 {
+    if b >= b'A' && b <= b'Z' { b + 32 } else { b }
+}
+#[inline(always)]
+unsafe fn ascii_str_eq_ci(mut a: *const u8, mut b: *const u8) -> bool {
+    loop {
+        let ca = *a;
+        let cb = *b;
+        if ca != cb && ascii_lower(ca) != ascii_lower(cb) { return false; }
+        if ca == 0 { return true; }
+        a = a.add(1);
+        b = b.add(1);
+    }
+}
+#[inline]
+unsafe fn hash_insert_elem(ph: *mut Hash, entry: *mut HashBucket, new_elem: *mut HashElem) {
+    let head = if !entry.is_null() {
+        let prev_head = if (*entry).count != 0 { (*entry).chain } else { std::ptr::null_mut() };
+        (*entry).count += 1;
+        (*entry).chain = new_elem;
+        prev_head
+    } else {
+        std::ptr::null_mut()
+    };
+    if !head.is_null() {
+        (*new_elem).next = head;
+        (*new_elem).prev = (*head).prev;
+        if !(*head).prev.is_null() {
+            (*(*head).prev).next = new_elem;
+        } else {
+            (*ph).first = new_elem;
+        }
+        (*head).prev = new_elem;
+    } else {
+        (*new_elem).next = (*ph).first;
+        if !(*ph).first.is_null() { (*(*ph).first).prev = new_elem; }
+        (*new_elem).prev = std::ptr::null_mut();
+        (*ph).first = new_elem;
+    }
+}
+#[inline(never)]
+unsafe fn hash_rehash(ph: *mut Hash, new_size: u32) {
+    let mut actual_out = 0u32;
+    let new_ht = danger_hash_alloc_buckets(new_size, (*ph).htsize, &mut actual_out).cast::<HashBucket>();
+    let actual = actual_out;
+    if new_ht.is_null() || actual == 0 { return; }
+    danger_sqlite_free((*ph).ht.cast());
+    (*ph).ht = new_ht;
+    (*ph).htsize = actual;
+    std::ptr::write_bytes(new_ht, 0, actual as usize);
+    let mut elem = (*ph).first;
+    (*ph).first = std::ptr::null_mut();
+    while !elem.is_null() {
+        let next = (*elem).next;
+        let bucket = new_ht.add(((*elem).h % actual) as usize);
+        hash_insert_elem(ph, bucket, elem);
+        elem = next;
+    }
+}
+#[inline]
+unsafe fn hash_find_elem(ph: *const Hash, key: *const u8, hash_out: *mut u32) -> *mut HashElem {
+    let h = str_hash(key);
+    let htsize = (*ph).htsize;
+    let (mut elem, mut count) = if !(*ph).ht.is_null() && htsize != 0 {
+        let entry = (*ph).ht.add((h % htsize) as usize);
+        ((*entry).chain, (*entry).count)
+    } else {
+        ((*ph).first, (*ph).count)
+    };
+    if !hash_out.is_null() { *hash_out = h; }
+    while count > 0 {
+        debug_assert!(!elem.is_null());
+        if (*elem).h == h && ascii_str_eq_ci((*elem).p_key, key) {
+            return elem;
+        }
+        elem = (*elem).next;
+        count -= 1;
+    }
+    std::ptr::null_mut()
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_hash_init(ph: *mut Hash) {
+    (*ph).first = std::ptr::null_mut();
+    (*ph).count = 0;
+    (*ph).htsize = 0;
+    (*ph).ht = std::ptr::null_mut();
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_hash_clear(ph: *mut Hash) {
+    let mut elem = (*ph).first;
+    (*ph).first = std::ptr::null_mut();
+    danger_sqlite_free((*ph).ht.cast());
+    (*ph).ht = std::ptr::null_mut();
+    (*ph).htsize = 0;
+    while !elem.is_null() {
+        let next = (*elem).next;
+        danger_sqlite_free(elem.cast());
+        elem = next;
+    }
+    (*ph).count = 0;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_hash_find(ph: *const Hash, key: *const u8) -> *mut c_void {
+    let elem = hash_find_elem(ph, key, std::ptr::null_mut());
+    if elem.is_null() { std::ptr::null_mut() } else { (*elem).data }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_hash_insert(
+    ph: *mut Hash, key: *const u8, data: *mut c_void, mx_hash: u32,
+) -> *mut c_void {
+    let mut h = 0u32;
+    let elem = hash_find_elem(ph, key, &mut h);
+    if !elem.is_null() {
+        let old = (*elem).data;
+        if data.is_null() {
+            if !(*elem).prev.is_null() {
+                (*(*elem).prev).next = (*elem).next;
+            } else {
+                (*ph).first = (*elem).next;
+            }
+            if !(*elem).next.is_null() {
+                (*(*elem).next).prev = (*elem).prev;
+            }
+            let htsize = (*ph).htsize;
+            if !(*ph).ht.is_null() && htsize != 0 {
+                let entry = (*ph).ht.add(((*elem).h % htsize) as usize);
+                if (*entry).chain == elem { (*entry).chain = (*elem).next; }
+                debug_assert!((*entry).count > 0);
+                (*entry).count -= 1;
+            }
+            danger_sqlite_free(elem.cast());
+            (*ph).count -= 1;
+            if (*ph).count == 0 { danger_hash_clear(ph); }
+        } else {
+            (*elem).data = data;
+            (*elem).p_key = key;
+        }
+        return old;
+    }
+    if data.is_null() { return std::ptr::null_mut(); }
+    if (*ph).count >= mx_hash { return data; }
+    let new_elem = danger_sqlite_malloc(std::mem::size_of::<HashElem>() as u64).cast::<HashElem>();
+    if new_elem.is_null() { return data; }
+    (*new_elem).p_key = key;
+    (*new_elem).h = h;
+    (*new_elem).data = data;
+    (*ph).count += 1;
+    if (*ph).count >= 5 && (*ph).count > (*ph).htsize.wrapping_mul(2) {
+        hash_rehash(ph, (*ph).count.wrapping_mul(3));
+    }
+    let htsize = (*ph).htsize;
+    let bucket = if !(*ph).ht.is_null() && htsize != 0 {
+        (*ph).ht.add(((*new_elem).h % htsize) as usize)
+    } else {
+        std::ptr::null_mut()
+    };
+    hash_insert_elem(ph, bucket, new_elem);
+    std::ptr::null_mut()
+}

@@ -40,7 +40,7 @@ for executable in danger-bitvec danger-random danger-heap danger-memdb danger-so
   inspect=$executable
   if [ -n "$lto" ]; then inspect=$archive; fi
   nm "$inspect" > "$executable.symbols"
-  for symbol in put_varint get_varint varint_value get_varint32 varint_len bitvec_test bitvec_set bitvec_clear bitvec_destroy randomness heap_alarm mem_lock mem_unlink merge_swap start_worker join_worker join_all wait_list wait_cycle wait_finish pin unpin unhash backup_link backup_refresh bt_all bt_enter bt_leave shm conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
+  for symbol in hash_init hash_clear hash_find hash_insert put_varint get_varint varint_value get_varint32 varint_len bitvec_test bitvec_set bitvec_clear bitvec_destroy randomness heap_alarm mem_lock mem_unlink merge_swap start_worker join_worker join_all wait_list wait_cycle wait_finish pin unpin unhash backup_link backup_refresh bt_all bt_enter bt_leave shm conflict acquire release downgrade extension_at register cancel reset status_up status_down status_peak status_snapshot; do
     grep -Eq " T _?danger_${symbol}$" "$executable.symbols" || exit 1
   done
 done
