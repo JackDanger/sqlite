@@ -47,6 +47,9 @@ proc Writer {
 
 invariant exclusive_has_no_readers: !exclusive || readers == 0;
 invariant pending_excludes_new_readers: !pending || readers <= 2;
+invariant exclusive_requires_pending: !exclusive || pending;
+invariant completed_writer_clears_pending: !Writer[0].done() || !pending;
+invariant completed_writer_records_write: !Writer[0].done() || writes == 1;
 property writer_finishes: always eventually Writer[0].done();
 
 expect [] => pass;
