@@ -439,7 +439,16 @@ int sqlite3_stricmp(const char *zLeft, const char *zRight){
   }
   return sqlite3StrICmp(zLeft, zRight);
 }
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+extern int danger_stricmp(const char *zLeft, const char *zRight);
+extern int danger_strnicmp(const char *zLeft, const char *zRight, int N);
+extern int danger_atoi64(const char *zNum, i64 *pNum, int length, u8 enc);
+#endif
+
 int sqlite3StrICmp(const char *zLeft, const char *zRight){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  return danger_stricmp(zLeft, zRight);
+#else
   unsigned char *a, *b;
   int c, x;
   a = (unsigned char *)zLeft;
@@ -457,8 +466,12 @@ int sqlite3StrICmp(const char *zLeft, const char *zRight){
     b++;
   }
   return c;
+#endif
 }
 int sqlite3_strnicmp(const char *zLeft, const char *zRight, int N){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  return danger_strnicmp(zLeft, zRight, N);
+#else
   register unsigned char *a, *b;
   if( zLeft==0 ){
     return zRight ? -1 : 0;
@@ -469,6 +482,7 @@ int sqlite3_strnicmp(const char *zLeft, const char *zRight, int N){
   b = (unsigned char *)zRight;
   while( N-- > 0 && *a!=0 && UpperToLower[*a]==UpperToLower[*b]){ a++; b++; }
   return N<0 ? 0 : UpperToLower[*a] - UpperToLower[*b];
+#endif
 }
 
 /*
@@ -1197,6 +1211,10 @@ static int compare2pow63(const char *zNum, int incr){
 ** given by enc.
 */
 int sqlite3Atoi64(const char *zNum, i64 *pNum, int length, u8 enc){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  assert( enc==SQLITE_UTF8 || enc==SQLITE_UTF16LE || enc==SQLITE_UTF16BE );
+  return danger_atoi64(zNum, pNum, length, enc);
+#else
   int incr;
   u64 u = 0;
   int neg = 0; /* assume positive */
@@ -1285,6 +1303,7 @@ int sqlite3Atoi64(const char *zNum, i64 *pNum, int length, u8 enc){
       }
     }
   }
+#endif
 }
 
 /*

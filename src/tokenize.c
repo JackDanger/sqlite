@@ -266,11 +266,36 @@ static int analyzeFilterKeyword(const unsigned char *z, int lastToken){
 }
 #endif /* SQLITE_OMIT_WINDOWFUNC */
 
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII) \
+  && !defined(SQLITE_OMIT_FLOATING_POINT) && !defined(SQLITE_OMIT_HEX_INTEGER) \
+  && !defined(SQLITE_OMIT_TCL_VARIABLE) && !defined(SQLITE_OMIT_BLOB_LITERAL)
+extern i64 danger_get_token(const unsigned char *z, u8 *out_kind);
+static const int aDangerTok[33] = {
+  TK_SPACE, TK_COMMENT, TK_PTR, TK_MINUS, TK_LP, TK_RP, TK_SEMI, TK_PLUS,
+  TK_STAR, TK_SLASH, TK_REM, TK_EQ, TK_LE, TK_NE, TK_LSHIFT, TK_LT,
+  TK_GE, TK_RSHIFT, TK_GT, TK_ILLEGAL, TK_BITOR, TK_CONCAT, TK_COMMA,
+  TK_BITAND, TK_BITNOT, TK_STRING, TK_ID, TK_DOT, TK_INTEGER, TK_QNUMBER,
+  TK_FLOAT, TK_VARIABLE, TK_BLOB
+};
+#endif
+
 /*
 ** Return the length (in bytes) of the token that begins at z[0]. 
 ** Store the token type in *tokenType before returning.
 */
 i64 sqlite3GetToken(const unsigned char *z, int *tokenType){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII) \
+  && !defined(SQLITE_OMIT_FLOATING_POINT) && !defined(SQLITE_OMIT_HEX_INTEGER) \
+  && !defined(SQLITE_OMIT_TCL_VARIABLE) && !defined(SQLITE_OMIT_BLOB_LITERAL)
+  u8 kind = 0;
+  i64 n = danger_get_token(z, &kind);
+  if( kind==33 ){
+    *tokenType = TK_ID;
+    return keywordCode((char*)z, n, tokenType);
+  }
+  *tokenType = aDangerTok[kind];
+  return n;
+#else
   i64 i;
   int c;
   switch( aiClass[*z] ){  /* Switch on the character-class of the first byte
@@ -591,6 +616,7 @@ i64 sqlite3GetToken(const unsigned char *z, int *tokenType){
   do{ i++; }while( IdChar(z[i]) );
   *tokenType = TK_ID;
   return i;
+#endif
 }
 
 /*

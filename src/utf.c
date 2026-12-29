@@ -208,11 +208,20 @@ u32 sqlite3Utf8Read(
 ** At most 4 bytes will be read out of z[].  The return value will always
 ** be between 1 and 4.
 */
+#ifdef SQLITE_DANGER
+extern int danger_utf8_read_limited(const u8 *z, int n, u32 *piOut);
+extern int danger_utf8_char_len(const char *zIn);
+#endif
+
 int sqlite3Utf8ReadLimited(
   const u8 *z,
   int n,
   u32 *piOut
 ){
+#ifdef SQLITE_DANGER
+  assert( n>0 );
+  return danger_utf8_read_limited(z, n, piOut);
+#else
   u32 c;
   int i = 1;
   assert( n>0 );
@@ -227,6 +236,7 @@ int sqlite3Utf8ReadLimited(
   }
   *piOut = c;
   return i;
+#endif
 }
 
 
@@ -473,6 +483,9 @@ int sqlite3VdbeMemHandleBom(Mem *pMem){
 ** characters in zIn, not counting the zero terminator.
 */
 int sqlite3Utf8CharLen(const char *zIn){
+#ifdef SQLITE_DANGER
+  return danger_utf8_char_len(zIn);
+#else
   int r = 0;
   const u8 *z = (const u8*)zIn;
   while( *z!=0 ){
@@ -480,6 +493,7 @@ int sqlite3Utf8CharLen(const char *zIn){
     r++;
   }
   return r;
+#endif
 }
 
 /* This test function is not currently used by the automated test-suite. 

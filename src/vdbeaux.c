@@ -4120,10 +4120,19 @@ const u8 sqlite3SmallTypeSizes[128] = {
 /* 120 */  54, 54, 55, 55, 56, 56, 57, 57
 };
 
+#ifdef SQLITE_DANGER
+extern u32 danger_vdbe_serial_type_len(u32 serial_type);
+extern u8 danger_vdbe_one_byte_serial_type_len(u8 serial_type);
+extern void danger_vdbe_serial_get(const unsigned char *buf, u32 serial_type, Mem *pMem);
+#endif
+
 /*
 ** Return the length of the data corresponding to the supplied serial-type.
 */
 u32 sqlite3VdbeSerialTypeLen(u32 serial_type){
+#ifdef SQLITE_DANGER
+  return danger_vdbe_serial_type_len(serial_type);
+#else
   if( serial_type>=128 ){
     return (serial_type-12)/2;
   }else{
@@ -4131,10 +4140,16 @@ u32 sqlite3VdbeSerialTypeLen(u32 serial_type){
             || sqlite3SmallTypeSizes[serial_type]==(serial_type - 12)/2 );
     return sqlite3SmallTypeSizes[serial_type];
   }
+#endif
 }
 u8 sqlite3VdbeOneByteSerialTypeLen(u8 serial_type){
+#ifdef SQLITE_DANGER
+  assert( serial_type<128 );
+  return danger_vdbe_one_byte_serial_type_len(serial_type);
+#else
   assert( serial_type<128 );
   return sqlite3SmallTypeSizes[serial_type]; 
+#endif
 }
 
 /*
@@ -4219,6 +4234,10 @@ void sqlite3VdbeSerialGet(
   u32 serial_type,              /* Serial type to deserialize */
   Mem *pMem                     /* Memory cell to write value into */
 ){
+#if defined(SQLITE_DANGER) && !defined(SQLITE_MIXED_ENDIAN_64BIT_FLOAT)
+  danger_vdbe_serial_get(buf, serial_type, pMem);
+  return;
+#else
   switch( serial_type ){
     case 10: { /* Internal use only: NULL with virtual table
                ** UPDATE no-change flag set */
@@ -4310,6 +4329,7 @@ void sqlite3VdbeSerialGet(
     }
   }
   return;
+#endif
 }
 /*
 ** Allocate sufficient space for an UnpackedRecord structure large enough
