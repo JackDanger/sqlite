@@ -1,0 +1,80 @@
+// Source: ext/wasm/api/sqlite3-opfs-async-proxy.pp.js Web Locks xLock /
+// xUnlock implementation, with the same-filename lock name assembled in
+// sqlite3-vfs-opfs-wl.pp.js. Model one shared holder and one exclusive waiter.
+// Browser Web Locks queuing, promise scheduling, OPFS errors and file contents
+// are abstracted as admission guards and handle acquisition.
+
+variant bypass_exclusive_admission;
+variant release_web_lock_before_handle;
+
+shared reader_web_lock: Atomic<bool> = false;
+shared writer_web_lock: Atomic<bool> = false;
+shared reader_handle: Atomic<bool> = false;
+shared writer_handle: Atomic<bool> = false;
+shared reader_ready: Atomic<bool> = false;
+shared reader_finished: Atomic<bool> = false;
+shared writer_finished: Atomic<bool> = false;
+shared reader_acquired_handle: Atomic<bool> = false;
+shared writer_acquired_handle: Atomic<bool> = false;
+shared release_reader: Atomic<bool> = false;
+
+proc Reader {
+    // navigator.locks.request(name, {mode: 'shared'}) admits alongside shared
+    // holders and excludes an exclusive holder of the same filename.
+    store reader_web_lock = true;
+    store reader_handle = true;
+    store reader_acquired_handle = true;
+    store reader_ready = true;
+
+    let released = load release_reader until |v| v;
+    if release_web_lock_before_handle {
+        store reader_web_lock = false;
+        store reader_handle = false;
+    } else {
+        // xUnlock closes the sync access handle before resolving the Web Lock.
+        store reader_handle = false;
+        store reader_web_lock = false;
+    }
+    store reader_finished = true;
+}
+
+proc Writer {
+    let ready = load reader_ready until |v| v;
+    if !bypass_exclusive_admission {
+        // The browser grants the exclusive request only after the shared lock
+        // callback resolves (which follows its handle close).
+        let released = load reader_web_lock until |held| !held;
+    }
+    store writer_web_lock = true;
+    store writer_handle = true;
+    store writer_acquired_handle = true;
+    store writer_handle = false;
+    store writer_web_lock = false;
+    store writer_finished = true;
+}
+
+proc Releaser {
+    let ready = load reader_ready until |v| v;
+    store release_reader = true;
+}
+
+invariant exclusive_admission_excludes_shared_holder: !(reader_web_lock && writer_web_lock);
+invariant reader_handle_is_inside_its_web_lock: !reader_handle || reader_web_lock;
+invariant writer_handle_is_inside_its_web_lock: !writer_handle || writer_web_lock;
+invariant sync_handle_is_not_shared_by_reader_and_writer: !(reader_handle && writer_handle);
+invariant reader_ready_means_handle_acquired: !reader_ready || reader_handle || release_reader;
+invariant reader_handle_acquisition_record_has_a_live_handle: !(reader_acquired_handle && !reader_handle && !reader_ready);
+invariant reader_ready_publishes_handle_acquisition: !reader_ready || reader_acquired_handle;
+invariant reader_only_releases_after_signal: !reader_finished || release_reader;
+invariant release_signal_follows_reader_admission: !(!reader_ready && release_reader);
+invariant completed_reader_released_both_resources: !reader_finished || (!reader_web_lock && !reader_handle);
+invariant completed_writer_released_both_resources: !writer_finished || (!writer_web_lock && !writer_handle);
+invariant completed_reader_acquired_handle: !reader_finished || reader_acquired_handle;
+invariant completed_writer_acquired_handle: !writer_finished || writer_acquired_handle;
+invariant reader_process_completion_is_published: !Reader[0].done() || reader_finished;
+invariant writer_process_completion_is_published: !Writer[0].done() || writer_finished;
+invariant releaser_waits_for_reader: !Releaser[0].done() || Releaser[0].ready;
+
+expect [] => pass;
+expect [bypass_exclusive_admission] => violates exclusive_admission_excludes_shared_holder;
+expect [release_web_lock_before_handle] => violates reader_handle_is_inside_its_web_lock;
