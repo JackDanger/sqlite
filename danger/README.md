@@ -43,16 +43,16 @@ Run every checked model together with `danger/verify-models.sh`. Set
 the current language features.
 
 The latest full suite run used Danger `ab096c460cab5c558e6a755e0379b982ae5dc9bb`.
-All 24 current `.dg` models passed `check`, `test`, and strong mutation audit.
+All 29 current `.dg` models passed `check`, `test`, and strong mutation audit.
 
 ## Remaining concurrency surfaces
 
-An independent source review found these core areas still unmodeled:
-
-
-Other extension and integration paths from the 86-file scan still need review.
-A reviewed source path is not covered until a model or a documented reason for
-excluding it is added here.
+The 86-file source inventory is not fully classified. Remaining work includes
+Unix VFS byte-range and process-lifetime lock transitions beyond the modeled
+upgrade/close cases, JNI worker callbacks in `ext/jni`, and wasm worker
+protocols beyond the OPFS single-flight path. The source paths that do not
+represent concurrency should be marked with a reason; they have not all been
+reviewed yet.
 
 ## Possible SQLite bugs
 
