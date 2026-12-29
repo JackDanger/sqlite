@@ -1,0 +1,84 @@
+// Reduced process lifecycle from src/main.c:sqlite3_initialize and
+// sqlite3_shutdown, plus src/mutex.c and src/mutex_unix.c. Recursive entry
+// into sqlite3_initialize by the initializing thread returns immediately.
+variant restart_recursive_init;
+variant nonrecursive_master;
+
+struct Global {
+    phase: u8,
+    initializations: u8,
+    total_initializations: u8,
+    cleanup_calls: u8,
+    recursive_returns: u8,
+    recursive_owner: usize,
+    active_initializers: u8,
+    completed: bool,
+}
+shared master: Mutex<Global> = Global {
+    phase: 0, initializations: 0, total_initializations: 0,
+    cleanup_calls: 0, recursive_returns: 0, recursive_owner: 1,
+    active_initializers: 0, completed: false,
+};
+shared recursion_release: bool = false;
+shared ready_for_shutdown: bool = false;
+
+proc Initializer[i in 0..2] {
+    lock state = master {
+        if state.phase == 0 {
+            state.phase = 1;
+            state.active_initializers += 1;
+            state.initializations += 1;
+            state.total_initializations += 1;
+            if i == 0 {
+                if nonrecursive_master {
+                    let resumed = load recursion_release until |v| v;
+                } else if restart_recursive_init {
+                    state.initializations += 1;
+                    state.total_initializations += 1;
+                } else {
+                    // The recursive call sees INITIALIZING under the
+                    // already-held master mutex and returns to its owner.
+                    state.recursive_returns += 1;
+                    state.recursive_owner = i;
+                }
+            }
+            state.phase = 2;
+            state.completed = true;
+            store ready_for_shutdown = true;
+            state.active_initializers -= 1;
+        }
+    }
+}
+
+proc Shutdown {
+    let ready = load ready_for_shutdown until |v| v;
+    let mut can_shutdown: bool = false;
+    lock state = master {
+        can_shutdown = state.phase == 2 && state.completed;
+        if can_shutdown {
+            state.cleanup_calls += 1;
+            state.phase = 0;
+            state.initializations = 0;
+            state.recursive_returns = 0;
+            state.recursive_owner = 1;
+            state.completed = false;
+        }
+    }
+}
+
+invariant only_one_outer_initialization: master.initializations <= 1;
+invariant one_initializer_at_a_time: master.active_initializers <= 1;
+invariant ready_has_completed: master.phase != 2 || master.completed;
+invariant completed_was_initialized: !master.completed || master.initializations == 1;
+invariant cleanup_never_exceeds_initialization: master.cleanup_calls <= master.total_initializations;
+invariant shutdown_completes_cleanup: !Shutdown[0].done() || master.cleanup_calls >= 1;
+invariant accepted_shutdown_is_recorded: !Shutdown[0].can_shutdown || master.cleanup_calls >= 1;
+invariant every_finished_initializer_sees_ready: forall i in 0..2 { !(Initializer[i].done()) || ready_for_shutdown };
+invariant finished_initialization_published: !(forall p in Initializer { p.done() } && Shutdown[0].done() && !(Shutdown[0].can_shutdown)) || ready_for_shutdown;
+invariant recursive_entry_returns: master.recursive_returns <= 1;
+invariant recursive_entry_has_original_owner: master.recursive_returns == 0 || master.recursive_owner == 0;
+property initialization_finishes: always eventually Initializer[0].done();
+
+expect [] => pass;
+expect [restart_recursive_init] => violates only_one_outer_initialization;
+expect [nonrecursive_master] => deadlock;
