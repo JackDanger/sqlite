@@ -1,0 +1,39 @@
+// SQLite online backup page consistency, reduced from src/backup.c.
+// backup_step holds the source connection and B-tree locks before it takes
+// the destination connection mutex. A source write, under the source B-tree
+// mutex, invokes BackupUpdate, which refreshes an already-copied page while
+// taking the destination mutex. Both paths use source-before-destination.
+// This model abstracts the page cache, journal, API return codes and disk I/O.
+
+variant skip_update;
+
+shared source: Mutex<u8> = 0;
+shared destination: Mutex<u8> = 0;
+shared copied: bool = false;
+
+proc backup_step {
+    lock src = source {
+        let page: u8 = *src;
+        lock dst = destination {
+            *dst = page;
+        }
+        store copied = true;
+    }
+}
+
+proc source_write {
+    lock src = source {
+        *src = 1;
+        if load copied && !skip_update {
+            lock dst = destination {
+                *dst = *src;
+            }
+        }
+    }
+}
+
+invariant completed_backup_matches_source: !(backup_step[0].done() && source_write[0].done()) || *destination == *source;
+invariant destination_page_is_valid: *destination <= *source;
+
+expect [] => pass;
+expect [skip_update] => violates completed_backup_matches_source;

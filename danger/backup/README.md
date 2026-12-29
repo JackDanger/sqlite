@@ -1,0 +1,21 @@
+# Online backup concurrency model
+
+`step_update.dg` models the source-before-destination lock order in
+`src/backup.c` (`sqlite3_backup_step`) and the source-write callback path
+(`backupUpdate` / `sqlite3BackupUpdate`). A page copied before a source write
+must be refreshed by the callback. A page copied after the write sees the new
+value directly. The `skip_update` mutant demonstrates the stale-backup failure.
+
+Run:
+
+```sh
+/Users/jackdanger/www/danger/target/release/danger check danger/backup/step_update.dg --brief
+/Users/jackdanger/www/danger/target/release/danger test danger/backup/step_update.dg --brief
+/Users/jackdanger/www/danger/target/release/danger audit danger/backup/step_update.dg --brief
+```
+
+The model represents one page and one source write. It does not implement the
+SQLite backup API, page cache, disk persistence, multi-page restart, busy/locked
+return codes, or concurrent unsynchronized calls to `backup_remaining()` and
+`backup_pagecount()`. SQLite documents the latter as non-thread-safe in the
+`THREAD SAFETY NOTES` block near the top of `src/backup.c`.
