@@ -1,0 +1,61 @@
+// POSIX record locks are process-owned: closing any descriptor for an inode
+// releases that process's locks. SQLite's unixInodeInfo defers closing an
+// unused descriptor until the last lock clears. Source: src/os_unix.c.
+use std::sync::Mutex;
+variant close_locked_descriptor;
+variant skip_release_wait;
+
+struct InodeLocks {
+    held: u8,
+    process_lock: bool,
+    pending_close: u8,
+}
+shared inode: Mutex<InodeLocks> = InodeLocks {
+    held: 0, process_lock: false, pending_close: 0,
+};
+shared release_lock: bool = false;
+shared lock_ready: bool = false;
+shared closed_without_lock: bool = false;
+shared release_seen: [bool; 2] = [false; 2];
+
+proc Locker[i in 0..2] {
+    lock state = inode {
+        state.held += 1;
+        state.process_lock = true;
+        store lock_ready = true;
+    }
+    if !skip_release_wait {
+        let released = load release_lock until |v| v;
+        if released { store release_seen[i] = true; }
+    }
+    lock state = inode {
+        state.held -= 1;
+        if state.held == 0 {
+            state.process_lock = false;
+            state.pending_close = 0;
+        }
+    }
+}
+
+proc Closer {
+    let ready = load lock_ready until |v| v;
+    if !ready { store closed_without_lock = true; }
+    lock state = inode {
+        if close_locked_descriptor {
+            state.process_lock = false;
+        } else {
+            state.pending_close += 1;
+        }
+    }
+    store release_lock = true;
+}
+
+invariant close_only_after_lock_exists: !closed_without_lock;
+invariant lock_ready_tracks_multiple_owners: inode.held != 2 || lock_ready;
+invariant lockers_wait_for_release: !(Locker[0].done() && Locker[1].done()) || (release_seen[0] && release_seen[1]);
+invariant active_inode_locks_survive_close: inode.held == 0 || inode.process_lock;
+invariant deferred_descriptors_close_after_last_lock: inode.pending_close == 0 || !(Locker[0].done() && Locker[1].done());
+
+expect [] => pass;
+expect [close_locked_descriptor] => violates active_inode_locks_survive_close;
+expect [skip_release_wait] => violates lockers_wait_for_release;
