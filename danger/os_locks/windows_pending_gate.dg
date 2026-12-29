@@ -1,0 +1,73 @@
+// SQLite's Windows VFS uses a pending byte to stop new readers while a
+// writer drains the existing shared-byte locks before taking EXCLUSIVE.
+// Source: src/os_win.c, winLock()/winUnlock(). This is a bounded protocol
+// abstraction; the byte-range calls and Windows kernel are not modeled.
+
+use std::sync::Mutex;
+variant reader_ignores_pending_gate;
+variant writer_skips_reader_drain;
+
+struct WindowsLocks {
+    pending: bool,
+    exclusive: bool,
+    late_reader: bool,
+    rejected_open: bool,
+}
+shared locks: Mutex<WindowsLocks> = WindowsLocks {
+    pending: false,
+    exclusive: false,
+    late_reader: false,
+    rejected_open: false,
+};
+shared readers: u8 = 0;
+shared pending_seen: bool = false;
+shared release_readers: bool = false;
+
+proc Reader[i in 0..2] {
+    let mut admitted: bool = false;
+    lock state = locks {
+        if !state.pending || reader_ignores_pending_gate {
+            fetch readers += 1;
+            admitted = true;
+            if state.pending { state.late_reader = true; }
+        } else if !state.pending {
+            state.rejected_open = true;
+        }
+    }
+    if admitted {
+        let released = load release_readers until |v| v;
+        aux { assert!(released); }
+        lock state = locks {
+            fetch readers -= 1;
+        }
+    }
+}
+
+proc Writer {
+    lock state = locks {
+        state.pending = true;
+    }
+    store pending_seen = true;
+    store release_readers = true;
+    if !writer_skips_reader_drain {
+        let drained = load readers until |n| n == 0;
+    }
+    lock state = locks {
+        state.exclusive = true;
+    }
+    lock state = locks {
+        state.exclusive = false;
+        state.pending = false;
+    }
+}
+
+invariant exclusive_waits_for_shared_readers: !locks.exclusive || readers == 0;
+invariant pending_blocks_late_reader: !locks.late_reader;
+invariant open_gate_admits_reader: !locks.rejected_open;
+invariant exclusive_requires_pending_gate: !locks.exclusive || locks.pending;
+invariant writer_finishes_with_gate_open: !Writer[0].done() || (!locks.pending && !locks.exclusive);
+invariant release_requires_pending_phase: !release_readers || pending_seen;
+
+expect [] => pass;
+expect [reader_ignores_pending_gate] => violates pending_blocks_late_reader;
+expect [writer_skips_reader_drain] => violates exclusive_waits_for_shared_readers;

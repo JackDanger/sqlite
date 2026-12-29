@@ -1,0 +1,58 @@
+// Helper facts for windows_pending_gate.dg, written by `danger prove windows_pending_gate.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof exclusive_waits_for_shared_readers {
+    fact readers == total(readers);
+    fact forall a in 0..2 { !(Reader[a].at("start") || Reader[a].at("lock state = locks", 1) || Reader[a].at("fetch readers += 1") || Reader[a].done()) || Reader[a].added(readers) == 0 };
+    fact forall a in 0..2 { !Reader[a].at("lock state = locks", 1) || !Reader[a].admitted };
+    fact forall a in 0..2 { !(Reader[a].at("fetch readers += 1") || Reader[a].at("fetch readers -= 1")) || locked(locks) };
+    fact forall a in 0..2 { !Reader[a].at("fetch readers += 1") || !locks.pending };
+    fact forall a in 0..2 { !(Reader[a].at("let released = load release_readers until | v | v") || Reader[a].at("lock state = locks", 2) || Reader[a].at("fetch readers -= 1")) || Reader[a].added(readers) == 1 };
+    fact Writer.added(readers) == 0;
+    fact !(Writer.at("store pending_seen = true") || Writer.at("store release_readers = true") || Writer.at("let drained = load readers until | n | n == 0") || Writer.at("lock state = locks", 2)) || locks.pending;
+    fact !Writer.at("lock state = locks", 2) || readers == 0;
+    fact !(Reader[0].at("fetch readers += 1") && Reader[1].at("fetch readers += 1"));
+    fact forall a in 0..2 { forall b in 0..2 { a == b || !(Reader[a].at("fetch readers += 1") && Reader[b].at("fetch readers -= 1")) } };
+    fact !(Reader[0].at("fetch readers -= 1") && Reader[1].at("fetch readers -= 1"));
+}
+
+proof pending_blocks_late_reader {
+    fact readers == total(readers);
+    fact forall a in 0..2 { !(Reader[a].at("start") || Reader[a].at("lock state = locks", 1) || Reader[a].at("fetch readers += 1")) || Reader[a].added(readers) == 0 };
+    fact forall a in 0..2 { !Reader[a].at("lock state = locks", 1) || !Reader[a].admitted };
+    fact forall a in 0..2 { !(Reader[a].at("fetch readers += 1") || Reader[a].at("fetch readers -= 1")) || locked(locks) };
+    fact forall a in 0..2 { !Reader[a].at("fetch readers += 1") || !locks.pending };
+    fact forall a in 0..2 { !(Reader[a].at("let released = load release_readers until | v | v") || Reader[a].at("lock state = locks", 2) || Reader[a].at("fetch readers -= 1")) || Reader[a].added(readers) == 1 };
+    fact Writer.added(readers) == 0;
+    fact !(Writer.at("store pending_seen = true") || Writer.at("store release_readers = true")) || locks.pending;
+    fact !(Reader[0].at("fetch readers += 1") && Reader[1].at("fetch readers += 1"));
+    fact forall a in 0..2 { forall b in 0..2 { a == b || !(Reader[a].at("fetch readers += 1") && Reader[b].at("fetch readers -= 1")) } };
+    fact !(Reader[0].at("fetch readers -= 1") && Reader[1].at("fetch readers -= 1"));
+}
+
+proof open_gate_admits_reader {
+}
+
+proof exclusive_requires_pending_gate {
+    fact readers == total(readers);
+    fact forall a in 0..2 { !(Reader[a].at("start") || Reader[a].at("lock state = locks", 1) || Reader[a].at("fetch readers += 1")) || Reader[a].added(readers) == 0 };
+    fact forall a in 0..2 { !Reader[a].at("lock state = locks", 1) || !Reader[a].admitted };
+    fact forall a in 0..2 { !(Reader[a].at("fetch readers += 1") || Reader[a].at("fetch readers -= 1")) || locked(locks) };
+    fact forall a in 0..2 { !Reader[a].at("fetch readers += 1") || !locks.pending };
+    fact forall a in 0..2 { !(Reader[a].at("let released = load release_readers until | v | v") || Reader[a].at("lock state = locks", 2) || Reader[a].at("fetch readers -= 1")) || Reader[a].added(readers) == 1 };
+    fact Writer.added(readers) == 0;
+    fact !(Writer.at("store pending_seen = true") || Writer.at("store release_readers = true") || Writer.at("let drained = load readers until | n | n == 0") || Writer.at("lock state = locks", 2)) || locks.pending;
+    fact !Writer.at("lock state = locks", 2) || readers == 0;
+    fact !(Reader[0].at("fetch readers += 1") && Reader[1].at("fetch readers += 1"));
+    fact forall a in 0..2 { forall b in 0..2 { a == b || !(Reader[a].at("fetch readers += 1") && Reader[b].at("fetch readers -= 1")) } };
+    fact !(Reader[0].at("fetch readers -= 1") && Reader[1].at("fetch readers -= 1"));
+}
+
+proof writer_finishes_with_gate_open {
+}
+
+proof release_requires_pending_phase {
+    fact !Writer.at("store release_readers = true") || pending_seen;
+}
