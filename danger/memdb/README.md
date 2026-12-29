@@ -23,3 +23,9 @@ With Danger `67401ecc9d262cfc8d0d20a319c2fedba9de1c29` on the M1 Pro,
 `check` settled all 11 claims, `test` passed 6/6 coarse and fine cases, and
 `audit` closed all 32 generated mutations with none unnoticed or undecided.
 `prove` reported every claim proved for this bounded model.
+
+The arm64 native build now transitions the stored lock level, reader count
+and writer flag in Danger. It also unlinks the final named store under
+both registry and store mutexes. SQLite retains mutex acquisition, store
+lookup, reference updates and deallocation. The existing lifetime proof
+does not cover the reader and writer lock state machine.

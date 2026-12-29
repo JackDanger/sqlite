@@ -207,6 +207,13 @@ static void memdbLeave(MemStore *p){
 ** Free the underlying MemStore object when its refcount drops to zero
 ** or less.
 */
+#ifdef SQLITE_DANGER
+_Static_assert(SQLITE_LOCK_NONE==0 && SQLITE_LOCK_SHARED==1
+    && SQLITE_LOCK_EXCLUSIVE==4 && SQLITE_READONLY==8 && SQLITE_BUSY==5,
+    "Danger memdb lock constants");
+extern int danger_mem_lock(int*, int*, int*, int, int);
+extern int danger_mem_unlink(MemStore**, int*, int, int);
+#endif
 static int memdbClose(sqlite3_file *pFile){
   MemStore *p = ((MemFile*)pFile)->pStore;
   if( p->zFName ){
@@ -218,6 +225,12 @@ static int memdbClose(sqlite3_file *pFile){
     for(i=0; ALWAYS(i<memdb_g.nMemStore); i++){
       if( memdb_g.apMemStore[i]==p ){
         memdbEnter(p);
+#ifdef SQLITE_DANGER
+        if( danger_mem_unlink(memdb_g.apMemStore,&memdb_g.nMemStore,i,p->nRef) ){
+          sqlite3_free(memdb_g.apMemStore);
+          memdb_g.apMemStore = 0;
+        }
+#else
         if( p->nRef==1 ){
           memdb_g.apMemStore[i] = memdb_g.apMemStore[--memdb_g.nMemStore];
           if( memdb_g.nMemStore==0 ){
@@ -225,6 +238,7 @@ static int memdbClose(sqlite3_file *pFile){
             memdb_g.apMemStore = 0;
           }
         }
+#endif
         break;
       }
     }
@@ -376,6 +390,10 @@ static int memdbLock(sqlite3_file *pFile, int eLock){
   assert( pThis->eLock<=SQLITE_LOCK_SHARED || p->nWrLock==1 );
   assert( pThis->eLock==SQLITE_LOCK_NONE || p->nRdLock>=1 );
 
+#ifdef SQLITE_DANGER
+  rc = danger_mem_lock(&pThis->eLock,&p->nRdLock,&p->nWrLock,eLock,
+                       p->mFlags & SQLITE_DESERIALIZE_READONLY);
+#else
   if( eLock>SQLITE_LOCK_SHARED && (p->mFlags & SQLITE_DESERIALIZE_READONLY) ){
     rc = SQLITE_READONLY;
   }else{
@@ -416,6 +434,7 @@ static int memdbLock(sqlite3_file *pFile, int eLock){
     }
   }
   if( rc==SQLITE_OK ) pThis->eLock = eLock;
+#endif
   memdbLeave(p);
   return rc;
 }
@@ -430,6 +449,9 @@ static int memdbUnlock(sqlite3_file *pFile, int eLock){
   memdbEnter(p);
 
   assert( eLock==SQLITE_LOCK_SHARED || eLock==SQLITE_LOCK_NONE );
+#ifdef SQLITE_DANGER
+  (void)danger_mem_lock(&pThis->eLock,&p->nRdLock,&p->nWrLock,eLock,0);
+#else
   if( eLock==SQLITE_LOCK_SHARED ){
     if( ALWAYS(pThis->eLock>SQLITE_LOCK_SHARED) ){
       p->nWrLock--;
@@ -442,6 +464,7 @@ static int memdbUnlock(sqlite3_file *pFile, int eLock){
   }
 
   pThis->eLock = eLock;
+#endif
   memdbLeave(p);
   return SQLITE_OK;
 }

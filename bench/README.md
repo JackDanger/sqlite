@@ -275,3 +275,12 @@ gave 62.07 ms upstream and 62.80 ms with Danger in normal mode. Forced
 fallback took 90.90 ms on both rounded to two decimals. Danger won six
 pairs per mode. All sorted rows passed. The separate sanitizer finding
 is recorded in [the sorter notes](../danger/sorter/README.md).
+
+## Named memory databases
+
+The memdb workload checks 1,000 busy commits followed by successful
+retries after a reader releases its lock. Four threads then open, read
+and close 4,000 connections in total. After final close, creating the same
+table on a fresh store must succeed. On M1 Pro, 24 alternating release
+MIR through LLVM LTO pairs gave 125.23 ms upstream and 123.13 ms with
+Danger. Danger won 19 pairs. This measures the combined workload.
