@@ -57,6 +57,36 @@ POSIX locking defect.
 
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
 
+## POSIX exclusive downgrade and final reader release
+
+`posix_downgrade.dg` models the ordinary `posixUnlock()` transition in
+`src/os_unix.c`: an EXCLUSIVE handle is downgraded by setting the shared byte
+range to a read lock before clearing PENDING and RESERVED. The inode lock level
+then becomes SHARED. This downgrade preserves `nShared` and `nLock`; a later
+SHARED handle in the same process can join the inode lock, and only the final
+`NO_LOCK` release drops the shared-range OS lock and makes the inode NO_LOCK.
+This is distinct from the pending-upgrade model, which ends at EXCLUSIVE and
+does not cover downgrade or the subsequent reference-counted release.
+
+The bounded scenario starts with one EXCLUSIVE handle, downgrades it, joins a
+second same-process reader, and releases both handles. It checks that the
+shared count matches live handle ownership, any nonzero reader count retains a
+process lock, and the final release clears the inode lock. The three expected
+mutations clear the shared-range lock during downgrade, decrement `nShared`
+during downgrade, or release the kernel lock before the last reader exits.
+These are model mutations, not observed SQLite bugs.
+
+The model abstracts the `fcntl()` calls and their error paths as an atomic
+inode-mutex-protected transition. It does not model the Apple NFS workaround
+(`handleNFSUnlock`), kernel byte-range ownership, other processes, descriptor
+close, or thread interleavings inside syscalls. Audit accepts the six excluded
+ordering/predicate mutations as outside this fixed handle lifecycle; audit
+closed 37 generated mutations and found no unnoticed break among the rest.
+With Danger `ab096c460cab5c558e6a755e0379b982ae5dc9bb`, check passes with seven
+settled claims, test passes all eight cases, and audit is strong.
+
+Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
+
 ## POSIX WAL shared-memory node lifetime
 
 `shm_node_lifetime.dg` models the `unixShmNode.nRef` lifetime protocol in

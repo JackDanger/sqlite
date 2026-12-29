@@ -1,0 +1,97 @@
+// EXCLUSIVE -> SHARED downgrade and final same-process reader release from
+// posixUnlock() in src/os_unix.c. The lock byte range is converted to a read
+// lock before PENDING/RESERVED are cleared; nShared then governs final release.
+variant clear_shared_lock_on_downgrade;
+variant decrement_shared_on_downgrade;
+variant release_kernel_lock_early;
+
+struct Inode {
+    level: u8,          // NO=0, SHARED=1, EXCLUSIVE=4
+    n_shared: u8,
+    n_lock: u8,
+    process_lock: bool,
+    a_level: u8,
+    b_level: u8,
+}
+shared inode: Mutex<Inode> = Inode {
+    level: 4, n_shared: 1, n_lock: 1,
+    process_lock: true, a_level: 4, b_level: 0,
+};
+shared downgraded: bool = false;
+shared a_released: bool = false;
+
+proc DowngradeExclusive {
+    // posixUnlock() first replaces the SHARED byte-range write lock with a
+    // read lock, then unlocks PENDING and RESERVED, and records inode SHARED.
+    lock state = inode {
+        if !clear_shared_lock_on_downgrade {
+            state.level = 1;
+            state.a_level = 1;
+            state.process_lock = true;
+        } else {
+            state.level = 0;
+            state.a_level = 1;
+            state.process_lock = false;
+        }
+        if decrement_shared_on_downgrade { state.n_shared -= 1; }
+    }
+    store downgraded = true;
+}
+
+proc JoinSameProcessReader {
+    let ready = load downgraded until |v| v;
+    lock state = inode {
+        if state.level == 1 && state.process_lock {
+            state.b_level = 1;
+            state.n_shared += 1;
+            state.n_lock += 1;
+        }
+    }
+}
+
+proc ReleaseDowngradedHandle {
+    let ready = load downgraded until |v| v;
+    lock state = inode {
+        if state.a_level == 1 {
+            state.a_level = 0;
+            state.n_shared -= 1;
+            state.n_lock -= 1;
+            if state.n_shared == 0 || release_kernel_lock_early {
+                state.level = 0;
+                state.process_lock = false;
+            }
+        }
+    }
+    store a_released = true;
+}
+
+proc ReleaseLastReader {
+    let released = load a_released until |v| v;
+    lock state = inode {
+        if state.b_level == 1 {
+            state.b_level = 0;
+            state.n_shared -= 1;
+            state.n_lock -= 1;
+            if state.n_shared == 0 {
+                state.level = 0;
+                state.process_lock = false;
+            }
+        }
+    }
+}
+
+invariant shared_count_matches_owners: inode.n_shared == (if inode.a_level >= 1 { 1 } else { 0 }) + (if inode.b_level >= 1 { 1 } else { 0 });
+invariant kernel_lock_covers_any_reader: inode.n_shared == 0 || (inode.level >= 1 && inode.process_lock);
+invariant final_release_clears_inode_lock: inode.n_shared != 0 || (!inode.process_lock && inode.level == 0);
+
+expect [] => pass;
+expect [clear_shared_lock_on_downgrade] => violates kernel_lock_covers_any_reader;
+expect [decrement_shared_on_downgrade] => violates shared_count_matches_owners;
+expect [release_kernel_lock_early] => violates kernel_lock_covers_any_reader;
+
+accept break_JoinSameProcessReader_nowait_downgraded: "The join attempt is sequenced after the downgrade in this focused scenario; testing a reader that tries early and retries is outside this downgrade invariant.";
+accept break_JoinSameProcessReader_unlocked_inode: "A failed early join does not mutate inode state because the lock-level guard is false; syscall-level races are abstracted away.";
+accept break_JoinSameProcessReader_equal_inode: "Changing the admission predicate removes the one bounded same-process join; the count and surviving-lock claims cover states admitted by this scenario.";
+accept break_ReleaseDowngradedHandle_nowait_downgraded: "The downgrade must precede releasing its handle in this focused scenario; out-of-order unlock is invalid for this handle lifecycle.";
+accept break_ReleaseDowngradedHandle_equal_inode_2: "The handle is initialized EXCLUSIVE then becomes SHARED exactly once; repeated or stale handle-level unlock is outside this model.";
+accept break_ReleaseLastReader_nowait_a_released: "The second handle is the final reader in this bounded sequence; its release follows the downgraded handle release so that last-release behavior is explicit.";
