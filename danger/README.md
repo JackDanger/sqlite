@@ -23,6 +23,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Named shared in-memory store open/close and final unlink | `src/memdb.c:memdbOpen`, `memdbClose` | [`memdb/shared_store_lifetime.dg`](memdb/shared_store_lifetime.dg) | check passes; 6 expectations pass; audit strong, 32/32 mutations closed; proof settles all claims |
 | Heap alarm unlock and hard-limit recheck | `src/malloc.c:sqlite3MallocAlarm`, `mallocWithAlarm` | [`allocator/hard_limit_alarm.dg`](allocator/hard_limit_alarm.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed; 3 abstraction accepts; proof settles all claims |
 | Global PRNG output buffer cursor serialization | `src/random.c:sqlite3_randomness` | [`random/prng_serialization.dg`](random/prng_serialization.dg) | check passes; 4 expectations pass; audit strong, 22/22 mutations closed |
+| Global status highwater read/reset serialization | `src/status.c:sqlite3StatusUp`, `sqlite3_status64` | [`status/counters.dg`](status/counters.dg) | check passes; 6 expectations pass; audit strong, 17/17 mutations closed |
 | Automatic-extension registry count access and mutex contract | `src/loadext.c:sqlite3AutoLoadExtensions`, `sqlite3_auto_extension`, `sqlite3_cancel_auto_extension`, `sqlite3_reset_auto_extension` | [`loadext/registry_fastpath.dg`](loadext/registry_fastpath.dg) | check passes; 6 expectations pass; audit strong, 31/31 mutations closed; source-race candidate remains unconfirmed |
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
 | Worker-thread create/join ownership, result publication, and synchronous fallback | `src/threads.c:sqlite3ThreadCreate/Join`, `src/vdbesort.c:vdbeSorterJoinAll` | [`threadpool/create_join.dg`](threadpool/create_join.dg) | check passes; 8 expectations pass; audit strong, 41/41 mutations closed |
@@ -45,7 +46,6 @@ All 24 current `.dg` models passed `check`, `test`, and strong mutation audit.
 An independent source review found these core areas still unmodeled:
 
 - POSIX inode lock promotion, downgrade and release paths in `src/os_unix.c`.
-- Shared status and memory accounting in `src/status.c`.
 
 Bundled extension surfaces remain too: the `ext/vec1` worker pool, RBU VFS
 mutexes, and asynchronous OPFS workers under `ext/wasm/api`. A reviewed source
