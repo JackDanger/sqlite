@@ -31,6 +31,21 @@ clamp or allow overlapping writers. The restart model abstracts one reader
 lock slot as noted above. These are bounded protocol models, not
 implementations of SQLite's WAL code.
 
+`shm_lock_compat.dg` checks the lock-slot compatibility rules underneath the
+WAL protocol. It models two connections holding shared locks on one reader
+slot and a checkpointer trying to acquire that same slot exclusively. The
+shared count is per shared-memory node, so releasing one connection must keep
+the OS-level shared lock while another connection still holds the slot. The
+`ignore_shared_readers` variant grants exclusive access despite active shared
+holders and is expected to violate the mutual-exclusion claim. The modeled
+slot corresponds to `WAL_READ_LOCK(0)` (shared-memory lock index 3).
+
+This is a bounded model of one lock slot and two local connections. It
+abstracts the OS lock call, other processes, lock ranges, the other seven WAL
+lock slots, the `SQLITE_ENABLE_SETLK_TIMEOUT` mutex path, and WAL-index
+protocol state. It does not model selecting read marks or checkpoint ranges;
+those remain in `protocol.dg` and `restart_checkpoint.dg`.
+
 With a current Danger CLI:
 
 ```sh
@@ -42,6 +57,10 @@ danger prove danger/wal/protocol.dg --brief
 danger check danger/wal/restart_checkpoint.dg --brief
 danger test danger/wal/restart_checkpoint.dg --brief
 danger audit danger/wal/restart_checkpoint.dg --brief
+
+danger check danger/wal/shm_lock_compat.dg --brief
+danger test danger/wal/shm_lock_compat.dg --brief
+danger audit danger/wal/shm_lock_compat.dg --brief
 ```
 
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
@@ -55,3 +74,7 @@ With Danger upstream `67401ecc9d262cfc8d0d20a319c2fedba9de1c29`, the restart
 model passed `check` with 15 settled claims, `test` with 6/6 cases, and a
 strong `audit` with 24/24 generated breaks closed. These results are bounded
 to the model above.
+
+With the same Danger build, the SHM compatibility model passed `check` with 9
+settled claims, `test` with 4/4 cases, and a strong `audit` with 18/18
+generated breaks closed.

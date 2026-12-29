@@ -1,0 +1,75 @@
+// WAL-index shared-memory reader lock-slot compatibility, reduced from
+// src/os_unix.c:unixShmLock and src/wal.c:walLockShared/walLockExclusive.
+// Two connections share one reader slot. A checkpoint needs exclusive access
+// to that slot and can acquire it only after both shared holders leave.
+
+variant ignore_shared_readers;
+
+struct LockTable {
+    reader_count: u64,
+    reader0: bool,
+    reader1: bool,
+    checkpoint_exclusive: bool,
+    checkpoint_busy: bool,
+    busy_reader_count: u64,
+}
+shared locks: Mutex<LockTable> = LockTable {
+    reader_count: 0,
+    reader0: false,
+    reader1: false,
+    checkpoint_exclusive: false,
+    checkpoint_busy: false,
+    busy_reader_count: 0,
+};
+
+proc Reader[i in 0..2] {
+    let mut held: bool = false;
+    lock table = locks {
+        if !table.checkpoint_exclusive {
+            if i == 0 {
+                table.reader0 = true;
+            } else {
+                table.reader1 = true;
+            }
+            table.reader_count += 1;
+            held = true;
+        }
+    }
+    if held {
+        lock table = locks {
+            if i == 0 {
+                table.reader0 = false;
+            } else {
+                table.reader1 = false;
+            }
+            table.reader_count -= 1;
+        }
+    }
+}
+
+proc Checkpointer {
+    let mut granted: bool = false;
+    lock table = locks {
+        if ignore_shared_readers || table.reader_count == 0 {
+            table.checkpoint_exclusive = true;
+            granted = true;
+        } else {
+            table.checkpoint_busy = true;
+            table.busy_reader_count = table.reader_count;
+        }
+    }
+    if granted {
+        lock table = locks {
+            table.checkpoint_exclusive = false;
+        }
+    }
+}
+
+invariant count_matches_reader_holders: locks.reader_count == (locks.reader0 as u64) + (locks.reader1 as u64);
+invariant shared_and_exclusive_never_coexist: !locks.checkpoint_exclusive || locks.reader_count == 0;
+invariant exclusive_excludes_each_reader: !locks.checkpoint_exclusive || (!locks.reader0 && !locks.reader1);
+invariant busy_means_a_shared_reader_existed: !locks.checkpoint_busy || locks.busy_reader_count > 0;
+invariant no_negative_or_overfull_reader_count: locks.reader_count <= 2;
+
+expect [] => pass;
+expect [ignore_shared_readers] => violates shared_and_exclusive_never_coexist;
