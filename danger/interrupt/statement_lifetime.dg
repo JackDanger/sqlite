@@ -1,0 +1,94 @@
+// Reduced from sqlite3_interrupt() in src/main.c, sqlite3Step() in
+// src/vdbeapi.c, and statement activity accounting in src/vdbeaux.c.
+// sqlite3_interrupt() publishes an atomic flag without db->mutex. A new
+// statement clears it only when nVdbeActive is zero.
+
+variant clear_unconditionally_on_start;
+variant clear_when_nonlast_statement_finishes;
+variant skip_idle_reset;
+variant drop_active_interrupt;
+variant skip_old_active_decrement;
+
+shared active: Atomic<u8> = 1; // an already-running statement
+shared interrupted: Atomic<bool> = false;
+shared active_interrupt_called: Atomic<bool> = false;
+shared during_statement_interrupted: Atomic<bool> = false;
+shared during_statement_done: Atomic<bool> = false;
+shared old_active: Atomic<bool> = true;
+shared old_statement_interrupted: Atomic<bool> = false;
+shared idle_interrupt_called: Atomic<bool> = false;
+shared after_statement_started: Atomic<bool> = false;
+shared after_statement_interrupted: Atomic<bool> = false;
+
+proc interrupt_while_running {
+    if !drop_active_interrupt {
+        store interrupted = true;
+    }
+    store active_interrupt_called = true;
+}
+
+proc statement_before_all_finish {
+    let called = load active_interrupt_called until |v| v;
+
+    // sqlite3Step() clears the flag only if db->nVdbeActive is zero. Here
+    // one older VDBE is still active, so the interrupt must survive.
+    if clear_unconditionally_on_start || load active == 0 {
+        store interrupted = false;
+    }
+    fetch active += 1;
+    store during_statement_interrupted = load interrupted;
+
+    // This statement finishes while the older VDBE remains active.
+    store during_statement_done = true;
+    fetch active -= 1;
+    if clear_when_nonlast_statement_finishes {
+        store interrupted = false;
+    }
+}
+
+proc old_statement_finishes {
+    let called = load active_interrupt_called until |v| v;
+    store old_statement_interrupted = load interrupted;
+    let done = load during_statement_done until |v| v;
+    store old_active = false;
+    if !skip_old_active_decrement {
+        fetch active -= 1;
+    }
+}
+
+proc interrupt_when_idle {
+    let idle = load active until |v| v == 0;
+    // The C implementation still stores the atomic bit. The next VDBE
+    // start with nVdbeActive==0 clears it before incrementing the count.
+    store interrupted = true;
+    store idle_interrupt_called = true;
+}
+
+proc statement_after_all_finish {
+    let called = load idle_interrupt_called until |v| v;
+    if !skip_idle_reset && load active == 0 {
+        store interrupted = false;
+    }
+    store after_statement_started = true;
+    fetch active += 1;
+    store after_statement_interrupted = load interrupted;
+    fetch active -= 1;
+}
+
+invariant active_interrupt_reaches_new_statement_before_zero: !statement_before_all_finish[0].done() || during_statement_interrupted;
+invariant completed_statement_publishes_its_interrupt_poll: !during_statement_done || during_statement_interrupted;
+invariant existing_statement_polls_active_interrupt: !old_statement_finishes[0].done() || old_statement_interrupted;
+invariant interrupted_statement_publishes_done_before_decrement: !(active == 1 && during_statement_interrupted) || during_statement_done;
+invariant interrupt_survives_nonlast_completion: !during_statement_done || !old_active || interrupted;
+invariant idle_interrupt_does_not_reach_later_statement: !statement_after_all_finish[0].done() || !after_statement_interrupted;
+invariant old_statement_cannot_finish_before_during_statement: old_active || during_statement_done;
+invariant interrupt_stays_set_while_last_old_statement_runs: !(during_statement_done && !old_active && active > 0 && !after_statement_started) || interrupted;
+invariant overlapping_statements_drain_the_active_count: !(statement_before_all_finish[0].done() && old_statement_finishes[0].done() && !after_statement_started) || active == 0;
+invariant fresh_statement_runs_after_idle_reset: !statement_after_all_finish[0].done() || (active == 0 && !interrupted);
+
+expect [] => pass;
+expect [clear_unconditionally_on_start] => violates completed_statement_publishes_its_interrupt_poll;
+expect [clear_when_nonlast_statement_finishes] => violates interrupt_survives_nonlast_completion;
+expect [skip_idle_reset] => violates idle_interrupt_does_not_reach_later_statement;
+expect [drop_active_interrupt] => violates completed_statement_publishes_its_interrupt_poll;
+expect [skip_old_active_decrement] => violates overlapping_statements_drain_the_active_count;
