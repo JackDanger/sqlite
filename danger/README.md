@@ -70,6 +70,14 @@ that an overlapping open must invoke an extension registered concurrently.
 No ThreadSanitizer or runtime reproduction has been run, so this is still an
 unconfirmed candidate, not a confirmed SQLite defect.
 
+The OPFS VFS also documents a historical file-deletion-while-waiting race in
+[`getSyncHandle()`](../ext/wasm/api/sqlite3-opfs-async-proxy.pp.js), with a
+reported case in the [SQLite forum](https://sqlite.org/forum/forumpost/9ee7f5340802d600).
+The current mapping returns `SQLITE_CANTOPEN` for `NotFoundError`; the source
+comment says reopening/recreating the file after deletion is untested. The
+forum thread records a 2024 change to report the missing file so SQLite core
+could handle the case. This pass has not reproduced a current OPFS failure.
+
 A literal scan for mutex, B-tree, pager, WAL, VFS-lock, pthread, and atomic
 operation names found candidates in 86 files across `src/` and `ext/`. The
 [path inventory](sqlite-concurrency-source-candidates.txt) makes that scan
