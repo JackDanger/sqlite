@@ -109,3 +109,24 @@ cancel and reset after each registration. Scheduling determines the actual
 overlap with the four openers. No callback is required during this interval.
 The default speedtest1 mix failed on the original path with a missing config
 table using :memory:, so the comparison explicitly selects main.
+
+## Registry and 64-bit status counters
+
+After adding status updates and snapshots, eight alternating pairs on the
+same Mac gave these median times in milliseconds without LTO.
+
+| Workload | Original C | Danger MIR through LLVM |
+|---|---:|---:|
+| 200,000 allocations, snapshots and frees on four threads | 32.4 | 34.4 |
+| Opens | 374.1 | 376.0 |
+| Opens with registry changes | 325.6 | 333.5 |
+| speedtest1 main | 399.1 | 400.3 |
+
+To enable cross-language inlining run
+`SQLITE_DANGER_LTO=1 bench/build-native.sh /tmp/sqlite-lto`.
+This enables clang LTO on both builds and marks the four Danger status
+functions alwaysinline. A separate direct clang experiment rotated three
+status binaries for 24 rounds. Median times were 33.31 ms for upstream
+with LTO, 35.30 ms for Danger with ordinary LTO and 33.59 ms with explicit
+inlining. The latter eliminated all four separate status symbols.
+The experiment covers only this workload.

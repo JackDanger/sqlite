@@ -81,3 +81,35 @@ pub unsafe extern "C" fn danger_reset(
     *count = 0;
     danger_sqlite_leave(mutex);
 }
+
+// On 64-bit SQLite the allocator or pcache mutex already protects updates.
+// Taking it again here could deadlock on a non-recursive mutex.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_status_up(now: *mut i64, peak: *mut i64, delta: i32) {
+    *now += delta as i64;
+    if *now > *peak { *peak = *now; }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_status_down(now: *mut i64, delta: i32) {
+    *now -= delta as i64;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_status_peak(peak: *mut i64, sample: i32) {
+    if sample as i64 > *peak { *peak = sample as i64; }
+}
+
+// Public callers do not own the mutex. Return the pre-reset peak and
+// reset it to the current value in the same critical section.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_status_snapshot(
+    mutex: *mut c_void, now: *const i64, peak: *mut i64,
+    current_out: *mut i64, peak_out: *mut i64, reset: i32,
+) {
+    danger_sqlite_enter(mutex);
+    *current_out = *now;
+    *peak_out = *peak;
+    if reset != 0 { *peak = *now; }
+    danger_sqlite_leave(mutex);
+}

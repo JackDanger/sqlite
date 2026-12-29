@@ -24,6 +24,14 @@ typedef sqlite3_int64 sqlite3StatValueType;
 #else
 typedef u32 sqlite3StatValueType;
 #endif
+#if defined(SQLITE_DANGER) && SQLITE_PTRSIZE>4
+#define SQLITE_DANGER_STATUS
+extern void danger_status_up(sqlite3_int64*, sqlite3_int64*, int);
+extern void danger_status_down(sqlite3_int64*, int);
+extern void danger_status_peak(sqlite3_int64*, int);
+extern void danger_status_snapshot(void*, const sqlite3_int64*, sqlite3_int64*,
+                                   sqlite3_int64*, sqlite3_int64*, int);
+#endif
 typedef struct sqlite3StatType sqlite3StatType;
 static SQLITE_WSD struct sqlite3StatType {
   sqlite3StatValueType nowValue[10];  /* Current value */
@@ -92,10 +100,14 @@ void sqlite3StatusUp(int op, int N){
   assert( op>=0 && op<ArraySize(statMutex) );
   assert( sqlite3_mutex_held(statMutex[op] ? sqlite3Pcache1Mutex()
                                            : sqlite3MallocMutex()) );
+#ifdef SQLITE_DANGER_STATUS
+  danger_status_up(&wsdStat.nowValue[op], &wsdStat.mxValue[op], N);
+#else
   wsdStat.nowValue[op] += N;
   if( wsdStat.nowValue[op]>wsdStat.mxValue[op] ){
     wsdStat.mxValue[op] = wsdStat.nowValue[op];
   }
+#endif
 }
 void sqlite3StatusDown(int op, int N){
   wsdStatInit;
@@ -104,7 +116,11 @@ void sqlite3StatusDown(int op, int N){
   assert( sqlite3_mutex_held(statMutex[op] ? sqlite3Pcache1Mutex()
                                            : sqlite3MallocMutex()) );
   assert( op>=0 && op<ArraySize(wsdStat.nowValue) );
+#ifdef SQLITE_DANGER_STATUS
+  danger_status_down(&wsdStat.nowValue[op], N);
+#else
   wsdStat.nowValue[op] -= N;
+#endif
 }
 
 /*
@@ -112,10 +128,8 @@ void sqlite3StatusDown(int op, int N){
 ** The caller must hold the appropriate mutex.
 */
 void sqlite3StatusHighwater(int op, int X){
-  sqlite3StatValueType newValue;
   wsdStatInit;
   assert( X>=0 );
-  newValue = (sqlite3StatValueType)X;
   assert( op>=0 && op<ArraySize(wsdStat.nowValue) );
   assert( op>=0 && op<ArraySize(statMutex) );
   assert( sqlite3_mutex_held(statMutex[op] ? sqlite3Pcache1Mutex()
@@ -123,9 +137,13 @@ void sqlite3StatusHighwater(int op, int X){
   assert( op==SQLITE_STATUS_MALLOC_SIZE
           || op==SQLITE_STATUS_PAGECACHE_SIZE
           || op==SQLITE_STATUS_PARSER_STACK );
-  if( newValue>wsdStat.mxValue[op] ){
-    wsdStat.mxValue[op] = newValue;
+#ifdef SQLITE_DANGER_STATUS
+  danger_status_peak(&wsdStat.mxValue[op], X);
+#else
+  if( (sqlite3StatValueType)X>wsdStat.mxValue[op] ){
+    wsdStat.mxValue[op] = (sqlite3StatValueType)X;
   }
+#endif
 }
 
 /*
@@ -146,6 +164,10 @@ int sqlite3_status64(
   if( pCurrent==0 || pHighwater==0 ) return SQLITE_MISUSE_BKPT;
 #endif
   pMutex = statMutex[op] ? sqlite3Pcache1Mutex() : sqlite3MallocMutex();
+#ifdef SQLITE_DANGER_STATUS
+  danger_status_snapshot(pMutex, &wsdStat.nowValue[op], &wsdStat.mxValue[op],
+                         pCurrent, pHighwater, resetFlag);
+#else
   sqlite3_mutex_enter(pMutex);
   *pCurrent = wsdStat.nowValue[op];
   *pHighwater = wsdStat.mxValue[op];
@@ -153,6 +175,7 @@ int sqlite3_status64(
     wsdStat.mxValue[op] = wsdStat.nowValue[op];
   }
   sqlite3_mutex_leave(pMutex);
+#endif
   (void)pMutex;  /* Prevent warning when SQLITE_THREADSAFE=0 */
   return SQLITE_OK;
 }

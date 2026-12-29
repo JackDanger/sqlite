@@ -1,0 +1,25 @@
+// Helper facts for status64_reset.dg, written by `danger prove status64_reset.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof current_matches_completed_allocations {
+    fact !(allocate_a.at("start") || allocate_a.at("lock s = status")) || !status.alloc_a;
+    fact !(allocate_b.at("start") || allocate_b.at("lock s = status")) || !status.alloc_b;
+}
+
+proof highwater_never_below_current {
+}
+
+proof reset_sets_highwater_to_current {
+}
+
+proof reset_returns_pre_reset_highwater {
+}
+
+proof both_allocations_are_accounted {
+    fact !(allocate_a.at("start") || allocate_a.at("lock s = status")) || !status.alloc_a;
+    fact !allocate_a.done() || status.alloc_a;
+    fact !(allocate_b.at("start") || allocate_b.at("lock s = status")) || !status.alloc_b;
+    fact !allocate_b.done() || status.alloc_b;
+}

@@ -31,3 +31,10 @@ It does not model the SQLite mutex implementation, concurrent decrements,
 integer overflow, all ten status opcodes, allocator or pcache callers, or
 instruction-level races if the C mutex discipline is violated. It found no
 counterexample in the modeled SQLite behavior.
+
+The optional 64-bit native build uses Danger for increments, decrements,
+peak samples and status64 snapshots with reset. C still selects the mutex
+and owns the storage. Updates require the caller to hold that mutex.
+Snapshots acquire it in Danger. Z3 5.5.0 settled all claims of the bounded
+model in status64_reset.proof. Its scope limits above still apply to the
+native implementation.

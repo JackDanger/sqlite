@@ -15,15 +15,18 @@ for c in core os access heap global alloc std; do
 done
 # --lib roots zero-argument functions. Reference each export for reachability.
 cp danger/native/lib.dg "$out/registry.rs"
-echo 'pub fn exports() -> usize { danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize }' >> "$out/registry.rs"
+echo 'pub fn exports() -> usize { danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
 "$t/bin/rattle" mir --crate-name registry --no-debug-assertions registry --library-crates core,os,access,heap,global,alloc,std "${args[@]}" --output "$out/registry.rtm" "$out/registry.rs"
 "$emit" emit --hosted --lib --crate registry --target aarch64 --output "$out/registry.ll" "${mir[@]}" "$out/registry.rtm"
 # Publish only scalar/pointer C signatures. Keep all implementation helpers internal.
 python3 - "$out/registry.ll" <<'PY'
-import pathlib, re, sys
+import os, pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
 for name, result, params in [
+    ('status_up','void',['ptr','ptr','i32']),
+    ('status_down','void',['ptr','i32']), ('status_peak','void',['ptr','i32']),
+    ('status_snapshot','void',['ptr']*5+['i32']),
     ('register','i32',['ptr']*4), ('cancel','i32',['ptr']*4),
     ('reset','void',['ptr']*3), ('extension_at','i32',['ptr']*3+['i32','ptr'])]:
     sig = ', '.join(f'{ty} %arg{i}' for i,ty in enumerate(params))
@@ -33,8 +36,12 @@ for name, result, params in [
         sys.exit(f'Unexpected ABI for {name}')
     s = re.sub(pattern, f'define {result} @danger_{name}({sig})',s)
     s = re.sub(symbol, '@danger_'+name,s)
+if os.getenv('SQLITE_DANGER_LTO') == '1':
+    s = re.sub(r'^(define .*@danger_status_.*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
 p.write_text(s)
 PY
-clang -O3 -c "$out/registry.ll" -o "$out/registry.o"
+flags=()
+if [[ ${SQLITE_DANGER_LTO:-0} == 1 ]]; then flags=(-flto); fi
+clang -O3 ${flags[@]+"${flags[@]}"} -c "$out/registry.ll" -o "$out/registry.o"
 nm -u "$out/registry.o" > "$out/registry.imports"
 if grep -E 'rattle|unsupported' "$out/registry.imports"; then exit 1; fi

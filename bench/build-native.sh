@@ -8,10 +8,12 @@ mkdir -p "$out"
 rm -f "$out/llvm-release.ready"
 archive="$root/danger/native/target/release/libsqlite_danger.a"
 functional=no
+lto=
 if [ "${2-}" = --functional ]; then
   functional=yes
   "${DANGER:-danger}" build danger/native --release --backend rustc
 else
+  if [ "${SQLITE_DANGER_LTO:-0}" = 1 ]; then lto=-flto; fi
   archive="$out/registry.o"
   bash bench/registry-llvm.sh "$out"
 fi
@@ -24,18 +26,21 @@ for variant in upstream danger; do
   if [ "$variant" = danger ]; then
     set -- -DSQLITE_DANGER "$archive"
   fi
-  cc -O2 -I. -c sqlite3.c ${1:-} -o "$variant.o"
-  for src in "$root/test/speedtest1.c" "$root/bench/opens.c"; do
-    cc -O2 -I. "$src" "$variant.o" "$@" -lm -lpthread -o "$variant-$(basename "$src" .c)"
+  cc $lto -O2 -I. -c sqlite3.c ${1:-} -o "$variant.o"
+  for src in "$root/test/speedtest1.c" "$root/bench/opens.c" "$root/bench/status.c"; do
+    cc $lto -O2 -I. "$src" "$variant.o" "$@" -lm -lpthread -o "$variant-$(basename "$src" .c)"
   done
 done
-for executable in danger-opens danger-speedtest1; do
-  nm "$executable" > "$executable.symbols"
-  for symbol in extension_at register cancel reset; do
+for executable in danger-status danger-opens danger-speedtest1; do
+  # LTO may eliminate every call by inlining. Check exports before linking.
+  inspect=$executable
+  if [ -n "$lto" ]; then inspect=$archive; fi
+  nm "$inspect" > "$executable.symbols"
+  for symbol in extension_at register cancel reset status_up status_down status_peak status_snapshot; do
     grep -Eq " T _?danger_${symbol}$" "$executable.symbols" || exit 1
   done
 done
 ./danger-opens
 ./danger-opens mixed
 if [ "${functional}" = yes ]; then exit 0; fi
-shasum -a 256 upstream-opens danger-opens upstream-speedtest1 danger-speedtest1 > llvm-release.ready
+shasum -a 256 upstream-status danger-status upstream-opens danger-opens upstream-speedtest1 danger-speedtest1 > llvm-release.ready
