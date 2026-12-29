@@ -50,6 +50,6 @@ From the paired build directory, with ROOT pointing to the checkout:
 Danger releases the mutex for reclamation and reads the current limit
 and usage after reacquisition. It rejected growth at 5,120 bytes in use,
 including with SQLITE_ENABLE_MEMORY_MANAGEMENT. The same recheck now
-guards retries after failed malloc and realloc. Those retry paths are
-source candidates only, as the diagnostic does not inject allocator failure.
+guards retries after failed malloc and realloc (`heap-window.c` reproduces
+both retry paths via `malloc-retry` and `realloc-retry` modes).
 The larger_peer variant checks the overrun case in bounded schedules.
