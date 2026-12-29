@@ -5759,6 +5759,13 @@ KeyInfo *sqlite3KeyInfoOfIndex(Parse*, Index*);
 KeyInfo *sqlite3KeyInfoFromExprList(Parse*, ExprList*, int, int);
 const char *sqlite3SelectOpName(int);
 int sqlite3HasExplicitNulls(Parse*, ExprList*);
+#ifdef SQLITE_DANGER
+void danger_interrupt_set(volatile int*);
+int danger_interrupt_get(const volatile int*);
+void danger_interrupt_reset_if_idle(const int*, volatile int*);
+void danger_vdbe_begin(int*, volatile int*);
+void danger_vdbe_end(int*);
+#endif
 
 #ifdef SQLITE_DEBUG
 int sqlite3KeyInfoIsWriteable(KeyInfo*);

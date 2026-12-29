@@ -15,7 +15,7 @@ for c in core os access heap global alloc std; do
 done
 # --lib roots zero-argument functions. Reference each export for reachability.
 cp danger/native/lib.dg "$out/registry.rs"
-echo 'pub fn exports() -> usize { danger_hash_init as usize ^ danger_hash_clear as usize ^ danger_hash_find as usize ^ danger_hash_insert as usize ^ danger_put_varint as usize ^ danger_get_varint as usize ^ danger_varint_value as usize ^ danger_get_varint32 as usize ^ danger_varint_len as usize ^ danger_bitvec_test as usize ^ danger_bitvec_set as usize ^ danger_bitvec_clear as usize ^ danger_bitvec_destroy as usize ^ danger_randomness as usize ^ danger_heap_alarm as usize ^ danger_mem_lock as usize ^ danger_mem_unlink as usize ^ danger_merge_swap as usize ^ danger_start_worker as usize ^ danger_join_worker as usize ^ danger_join_all as usize ^ danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
+echo 'pub fn exports() -> usize { danger_interrupt_set as usize ^ danger_interrupt_get as usize ^ danger_interrupt_reset_if_idle as usize ^ danger_vdbe_begin as usize ^ danger_vdbe_end as usize ^ danger_hash_init as usize ^ danger_hash_clear as usize ^ danger_hash_find as usize ^ danger_hash_insert as usize ^ danger_put_varint as usize ^ danger_get_varint as usize ^ danger_varint_value as usize ^ danger_get_varint32 as usize ^ danger_varint_len as usize ^ danger_bitvec_test as usize ^ danger_bitvec_set as usize ^ danger_bitvec_clear as usize ^ danger_bitvec_destroy as usize ^ danger_randomness as usize ^ danger_heap_alarm as usize ^ danger_mem_lock as usize ^ danger_mem_unlink as usize ^ danger_merge_swap as usize ^ danger_start_worker as usize ^ danger_join_worker as usize ^ danger_join_all as usize ^ danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
 "$t/bin/rattle" mir --crate-name registry --no-debug-assertions registry --library-crates core,os,access,heap,global,alloc,std "${args[@]}" --output "$out/registry.rtm" "$out/registry.rs"
 "$emit" emit --hosted --lib --crate registry --target aarch64 --output "$out/registry.ll" "${mir[@]}" "$out/registry.rtm"
 # Publish only scalar/pointer C signatures. Keep all implementation helpers internal.
@@ -41,6 +41,9 @@ if cpu and feat:
         f'attributes #0 = {{ nounwind "frame-pointer"="non-leaf" "probe-stack"="__chkstk_darwin" {cpu.group(0)} {feat.group(0)} }}'
     )
 for name, result, params in [
+    ('interrupt_set','void',['ptr']), ('interrupt_get','i32',['ptr']),
+    ('interrupt_reset_if_idle','void',['ptr','ptr']),
+    ('vdbe_begin','void',['ptr','ptr']), ('vdbe_end','void',['ptr']),
     ('hash_init','void',['ptr']), ('hash_clear','void',['ptr']),
     ('hash_find','ptr',['ptr','ptr']), ('hash_insert','ptr',['ptr','ptr','ptr','i32']),
     ('put_varint','i32',['ptr','i64']), ('get_varint','i8',['ptr','ptr']),
@@ -76,7 +79,7 @@ for name, result, params in [
     s = re.sub(pattern, f'define {result} @danger_{name}({sig})',s)
     s = re.sub(symbol, '@danger_'+name,s)
 if os.getenv('SQLITE_DANGER_LTO') == '1':
-    s = re.sub(r'^(define .*@danger_(?:status_|bt_|pin|unpin|unhash|varint_len).*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
+    s = re.sub(r'^(define .*@danger_(?:status_|bt_|pin|unpin|unhash|varint_len|interrupt_|vdbe_).*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
 p.write_text(s)
 PY
 flags=()

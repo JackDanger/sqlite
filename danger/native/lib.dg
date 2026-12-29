@@ -1196,3 +1196,41 @@ pub unsafe extern "C" fn danger_hash_insert(
     hash_insert_elem(ph, bucket, new_elem);
     std::ptr::null_mut()
 }
+
+// Cross-thread interrupt publication and statement activity count
+// (src/main.c, src/vdbeapi.c, src/vdbeaux.c, src/tokenize.c).
+// Matches danger/interrupt/statement_lifetime.dg.
+use std::sync::atomic::{AtomicI32, Ordering};
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_interrupt_set(flag: *const AtomicI32) {
+    (*flag).store(1, Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_interrupt_get(flag: *const AtomicI32) -> i32 {
+    ((*flag).load(Ordering::Relaxed) != 0) as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_interrupt_reset_if_idle(active: *const i32, flag: *const AtomicI32) {
+    debug_assert!(*active >= 0);
+    if *active == 0 {
+        (*flag).store(0, Ordering::Relaxed);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_vdbe_begin(active: *mut i32, flag: *const AtomicI32) {
+    debug_assert!(*active >= 0);
+    if *active == 0 {
+        (*flag).store(0, Ordering::Relaxed);
+    }
+    *active += 1;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_vdbe_end(active: *mut i32) {
+    debug_assert!(*active > 0);
+    *active -= 1;
+}

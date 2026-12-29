@@ -3620,7 +3620,11 @@ int sqlite3VdbeHalt(Vdbe *p){
   }
 
   /* We have successfully halted and closed the VM.  Record this fact. */
+#ifdef SQLITE_DANGER
+  danger_vdbe_end(&db->nVdbeActive);
+#else
   db->nVdbeActive--;
+#endif
   if( !p->readOnly ) db->nVdbeWrite--;
   if( p->bIsReader ) db->nVdbeRead--;
   assert( db->nVdbeActive>=db->nVdbeRead );

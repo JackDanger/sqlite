@@ -612,9 +612,13 @@ int sqlite3RunParser(Parse *pParse, const char *zSql){
 
   assert( zSql!=0 );
   mxSqlLen = db->aLimit[SQLITE_LIMIT_SQL_LENGTH];
+#ifdef SQLITE_DANGER
+  danger_interrupt_reset_if_idle(&db->nVdbeActive, &db->u1.isInterrupted);
+#else
   if( db->nVdbeActive==0 ){
     AtomicStore(&db->u1.isInterrupted, 0);
   }
+#endif
   pParse->rc = SQLITE_OK;
   pParse->zTail = zSql;
 #ifdef SQLITE_DEBUG

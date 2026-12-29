@@ -872,9 +872,13 @@ static int sqlite3Step(Vdbe *p){
       ** reset the interrupt flag.  This prevents a call to sqlite3_interrupt
       ** from interrupting a statement that has not yet started.
       */
+#ifdef SQLITE_DANGER
+      danger_interrupt_reset_if_idle(&db->nVdbeActive, &db->u1.isInterrupted);
+#else
       if( db->nVdbeActive==0 ){
         AtomicStore(&db->u1.isInterrupted, 0);
       }
+#endif
 
       assert( db->nVdbeWrite>0 || db->autoCommit==0
           || ((db->nDeferredCons + db->nDeferredImmCons)==0)
@@ -889,7 +893,11 @@ static int sqlite3Step(Vdbe *p){
       }
 #endif
 
+#ifdef SQLITE_DANGER
+      danger_vdbe_begin(&db->nVdbeActive, &db->u1.isInterrupted);
+#else
       db->nVdbeActive++;
+#endif
       if( p->readOnly==0 ) db->nVdbeWrite++;
       if( p->bIsReader ) db->nVdbeRead++;
       p->pc = 0;

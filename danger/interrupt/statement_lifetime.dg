@@ -85,6 +85,7 @@ invariant old_statement_cannot_finish_before_during_statement: old_active || dur
 invariant interrupt_stays_set_while_last_old_statement_runs: !(during_statement_done && !old_active && active > 0 && !after_statement_started) || interrupted;
 invariant overlapping_statements_drain_the_active_count: !(statement_before_all_finish[0].done() && old_statement_finishes[0].done() && !after_statement_started) || active == 0;
 invariant fresh_statement_runs_after_idle_reset: !statement_after_all_finish[0].done() || (active == 0 && !interrupted);
+property all_statements_complete: eventually (statement_before_all_finish[0].done() && old_statement_finishes[0].done() && statement_after_all_finish[0].done());
 
 expect [] => pass;
 expect [clear_unconditionally_on_start] => violates completed_statement_publishes_its_interrupt_poll;

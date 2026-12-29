@@ -1950,7 +1950,11 @@ void sqlite3_interrupt(sqlite3 *db){
     return;
   }
 #endif
+#ifdef SQLITE_DANGER
+  danger_interrupt_set(&db->u1.isInterrupted);
+#else
   AtomicStore(&db->u1.isInterrupted, 1);
+#endif
 }
 
 /*
@@ -1966,7 +1970,11 @@ int sqlite3_is_interrupted(sqlite3 *db){
     return 0;
   }
 #endif
+#ifdef SQLITE_DANGER
+  return danger_interrupt_get(&db->u1.isInterrupted);
+#else
   return AtomicLoad(&db->u1.isInterrupted)!=0;
+#endif
 }
 
 /*
