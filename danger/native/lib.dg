@@ -470,3 +470,43 @@ pub unsafe extern "C" fn danger_wait_finish(
     }
     &raw mut (*node).next
 }
+
+// Unix worker handles remain private until creation or inline execution
+// completes. The owner joins once and then consumes the handle.
+unsafe extern "C" {
+    fn danger_spawn(handle: *mut c_void) -> i32;
+    fn danger_run_inline(handle: *mut c_void) -> *mut c_void;
+    fn danger_join_os(handle: *mut c_void, output: *mut *mut c_void) -> i32;
+    fn danger_join_task(sorter: *mut c_void, index: i32) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_start_worker(handle: *mut c_void, done: *mut i32,
+    result: *mut *mut c_void, published: *mut *mut c_void, force: i32) {
+    if force != 0 || danger_spawn(handle) != 0 {
+        *done = 1;
+        *result = danger_run_inline(handle);
+    }
+    *published = handle;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_join_worker(handle: *mut c_void, done: i32,
+    result: *mut c_void, output: *mut *mut c_void) -> i32 {
+    let mut rc = 0;
+    if done != 0 { *output = result; }
+    else { rc = danger_join_os(handle, output); }
+    danger_sqlite_free(handle);
+    rc
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_join_all(sorter: *mut c_void, mut count: i32, mut rc: i32) -> i32 {
+    // The final merge task can itself join lower slots. Drain it first.
+    while count > 0 {
+        count -= 1;
+        let status = danger_join_task(sorter, count);
+        if rc == 0 { rc = status; }
+    }
+    rc
+}

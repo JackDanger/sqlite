@@ -1,7 +1,7 @@
 // Sources: src/threads.c:sqlite3ThreadCreate/Join and
 // src/vdbesort.c:vdbeSorterJoinAll. Failed pthread_create runs the task
 // synchronously and marks the handle done before join reads its result.
-param WORKERS: usize = 2;
+const WORKERS: usize = 2;
 const INPUT: [u64; 2] = [11, 17];
 variant force_sync;
 variant skip_join_wait;

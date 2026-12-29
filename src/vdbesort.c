@@ -1305,7 +1305,16 @@ static int vdbeSorterCreateThread(
 ** Join all outstanding threads launched by SorterWrite() to create
 ** level-0 PMAs.
 */
+#ifdef SQLITE_DANGER
+extern int danger_join_all(VdbeSorter*,int,int);
+int danger_join_task(VdbeSorter *sorter, int i){
+  return vdbeSorterJoinThread(&sorter->aTask[i]);
+}
+#endif
 static int vdbeSorterJoinAll(VdbeSorter *pSorter, int rcin){
+#ifdef SQLITE_DANGER
+  return danger_join_all(pSorter,pSorter->nTask,rcin);
+#else
   int rc = rcin;
   int i;
 
@@ -1322,6 +1331,7 @@ static int vdbeSorterJoinAll(VdbeSorter *pSorter, int rcin){
     if( rc==SQLITE_OK ) rc = rc2;
   }
   return rc;
+#endif
 }
 #else
 # define vdbeSorterJoinAll(x,rcin) (rcin)

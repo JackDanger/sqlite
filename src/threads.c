@@ -47,6 +47,18 @@ struct SQLiteThread {
   void *pIn;                     /* Argument to the thread */
 };
 
+#ifdef SQLITE_DANGER
+extern void danger_start_worker(SQLiteThread*,int*,void**,SQLiteThread**,int);
+extern int danger_join_worker(SQLiteThread*,int,void*,void**);
+int danger_spawn(SQLiteThread *p){
+  return pthread_create(&p->tid,0,p->xTask,p->pIn);
+}
+void *danger_run_inline(SQLiteThread *p){ return p->xTask(p->pIn); }
+int danger_join_os(SQLiteThread *p, void **out){
+  return pthread_join(p->tid,out) ? SQLITE_ERROR : SQLITE_OK;
+}
+#endif
+
 /* Create a new thread */
 int sqlite3ThreadCreate(
   SQLiteThread **ppThread,  /* OUT: Write the thread object here */
@@ -54,7 +66,9 @@ int sqlite3ThreadCreate(
   void *pIn                 /* Argument passed into xTask() */
 ){
   SQLiteThread *p;
+#ifndef SQLITE_DANGER
   int rc;
+#endif
 
   assert( ppThread!=0 );
   assert( xTask!=0 );
@@ -71,6 +85,9 @@ int sqlite3ThreadCreate(
   ** function that returns SQLITE_ERROR when passed the argument 200, that
   ** forces worker threads to run sequentially and deterministically 
   ** for testing purposes. */
+#ifdef SQLITE_DANGER
+  danger_start_worker(p,&p->done,&p->pOut,ppThread,sqlite3FaultSim(200));
+#else
   if( sqlite3FaultSim(200) ){
     rc = 1;
   }else{    
@@ -81,6 +98,7 @@ int sqlite3ThreadCreate(
     p->pOut = xTask(pIn);
   }
   *ppThread = p;
+#endif
   return SQLITE_OK;
 }
 
@@ -90,6 +108,9 @@ int sqlite3ThreadJoin(SQLiteThread *p, void **ppOut){
 
   assert( ppOut!=0 );
   if( NEVER(p==0) ) return SQLITE_NOMEM_BKPT;
+#ifdef SQLITE_DANGER
+  rc = danger_join_worker(p,p->done,p->pOut,ppOut);
+#else
   if( p->done ){
     *ppOut = p->pOut;
     rc = SQLITE_OK;
@@ -97,6 +118,7 @@ int sqlite3ThreadJoin(SQLiteThread *p, void **ppOut){
     rc = pthread_join(p->tid, ppOut) ? SQLITE_ERROR : SQLITE_OK;
   }
   sqlite3_free(p);
+#endif
   return rc;
 }
 

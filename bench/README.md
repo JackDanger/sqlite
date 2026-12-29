@@ -246,3 +246,23 @@ of 25.29 ms upstream and 25.47 ms with Danger. Danger won 7 pairs. A
 36-round comparison balancing three execution orders and their reverses
 gave 25.43 ms upstream, 25.82 ms with Danger and 25.86 ms when forcing
 inlining of the wait-list functions. Forced inlining was discarded.
+
+## Unix worker lifecycle
+
+Both builds enable up to four workers. The sort driver forces a file-backed
+sort of 100,000 rows and checks every key and payload length. It requires
+at least one worker creation attempt. The fallback mode makes SQLite fault
+point 200 force every attempt to run inline. The normal mode allows pthreads
+and counts attempts, not successful OS launches.
+
+Sixteen alternating pairs per mode on M1 Pro with release MIR and LTO
+gave these median elapsed times in ms.
+
+| Mode | Original C | Danger |
+|---|---:|---:|
+| Workers enabled | 63.94 | 63.60 |
+| Forced inline | 96.93 | 93.90 |
+
+Danger won nine pairs in each mode. The ranges overlapped. The final arm64
+executable contains calls to danger_start_worker, danger_join_worker and
+danger_join_all.
