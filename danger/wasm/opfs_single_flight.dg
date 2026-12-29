@@ -1,0 +1,56 @@
+// Sources: ext/wasm/api/opfs-common-shared.pp.js:opRun and
+// ext/wasm/api/sqlite3-opfs-async-proxy.pp.js:storeAndNotify/waitLoop.
+// Model the shared whichOp/rc slots for one synchronous caller and one
+// async worker. JS event loop, SAB memory ordering and actual OPFS I/O are
+// abstracted; this checks the single-flight handoff and completion value.
+
+variant wrong_operation;
+variant skip_completion;
+
+const IDLE: u8 = 0;
+const READ: u8 = 1;
+const RC_PENDING: i64 = -1;
+const RC_OK: i64 = 0;
+
+shared which_op: Atomic<u8> = IDLE;
+shared rc: Atomic<i64> = RC_OK;
+shared request_taken: Atomic<bool> = false;
+shared taken_op: Atomic<u8> = IDLE;
+shared caller_returned: Atomic<bool> = false;
+shared observed_rc: Atomic<i64> = RC_OK;
+
+proc caller {
+    store rc = RC_PENDING;
+    store which_op = READ;
+    let result = load rc until |value| value != RC_PENDING;
+    store observed_rc = result;
+    store caller_returned = true;
+}
+
+proc worker {
+    let operation = load which_op until |op| op == READ;
+    if wrong_operation {
+        store taken_op = IDLE;
+    } else {
+        store taken_op = operation;
+    }
+    store which_op = IDLE;
+    store request_taken = true;
+    if !skip_completion {
+        // The OPFS handler's concrete SQLite result depends on file state
+        // and I/O. RC_OK stands for its result here; correlation is the claim.
+        store rc = RC_OK;
+    }
+}
+
+invariant caller_observes_published_result: !caller_returned || observed_rc == rc;
+invariant every_return_has_taken_request: !caller_returned || request_taken;
+invariant request_consumption_clears_slot: !request_taken || which_op == IDLE;
+invariant dispatch_matches_request: !request_taken || taken_op == READ;
+invariant caller_done_means_returned: !caller[0].done() || caller_returned;
+invariant worker_done_means_request_taken: !worker[0].done() || request_taken;
+property request_completes: always eventually caller[0].done();
+
+expect [] => pass;
+expect [wrong_operation] => violates dispatch_matches_request;
+expect [skip_completion] => deadlock;
