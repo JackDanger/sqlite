@@ -5,6 +5,7 @@
 // reacquires the mutex.
 
 variant stale_hard_limit_check;
+variant larger_peer;
 
 struct Heap {
     used: u64,
@@ -61,8 +62,9 @@ proc AllocatorA {
 
 proc AllocatorB {
     lock state = heap {
-        if state.used < state.hard_limit - 1 {
-            state.used += 1;
+        let amount: u64 = if larger_peer { 2 } else { 1 };
+        if state.used < state.hard_limit - amount {
+            state.used += amount;
             state.accepted_b = true;
         }
     }
@@ -71,10 +73,12 @@ proc AllocatorB {
 
 invariant hard_limit_is_never_reached: heap.used < heap.hard_limit;
 invariant allocation_a_has_one_result: !AllocatorA[0].done() || heap.accepted_a != heap.rejected_a;
-invariant used_bytes_match_successful_allocations: heap.used == 5 + (if heap.accepted_a { 2 } else { 0 }) + (if heap.accepted_b { 1 } else { 0 });
+invariant used_bytes_match_successful_allocations: heap.used == 5 + (if heap.accepted_a { 2 } else { 0 }) + (if heap.accepted_b { if larger_peer { 2 } else { 1 } } else { 0 });
 property both_allocators_finish: always eventually AllocatorA[0].done() && AllocatorB[0].done();
 
 expect [] => pass;
+expect [larger_peer] => pass;
+expect [stale_hard_limit_check, larger_peer] => violates hard_limit_is_never_reached;
 expect [stale_hard_limit_check] => violates hard_limit_is_never_reached;
 accept break_AllocatorA_unlocked_heap: "The allocator state update is atomic in this bounded model; synchronization inside a single update is outside the model, while the explicit interleaving at the alarm unlock is explored.";
 accept break_AllocatorA_nowait_allocation_b_done: "The wait only forces the allocator interleaving window in this bounded model; removing it still leaves the limit check serialized and safe.";

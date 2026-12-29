@@ -25,7 +25,7 @@ checks an abstraction and does not prove the FFI implementation.
 | Connection API call serialization and close coordination | `src/main.c:sqlite3SafetyCheckOk`, `src/mutex.c`, `src/sqliteInt.h:sqlite3_mutex` | [`connection/api_mutex.dg`](connection/api_mutex.dg) | check passes; 6 expectations pass; audit strong, 47/47 mutations closed |
 | Cross-thread interrupt publication and statement activity-count lifetime | `src/main.c:sqlite3_interrupt`, `src/vdbeapi.c:sqlite3Step`, `src/util.c` | [`interrupt/statement_lifetime.dg`](interrupt/statement_lifetime.dg) | check passes; 12 expectations pass; audit strong, 72/72 mutations closed |
 | Named shared in-memory store open/close and final unlink | `src/memdb.c:memdbOpen`, `memdbClose` | [`memdb/shared_store_lifetime.dg`](memdb/shared_store_lifetime.dg) | check passes; 6 expectations pass; audit strong, 32/32 mutations closed; proof settles all claims |
-| Heap alarm unlock and hard-limit recheck | `src/malloc.c:sqlite3MallocAlarm`, `mallocWithAlarm` | [`allocator/hard_limit_alarm.dg`](allocator/hard_limit_alarm.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed; 3 abstraction accepts; proof settles all claims |
+| Heap alarm unlock and hard-limit recheck | `src/malloc.c:sqlite3MallocAlarm`, `mallocWithAlarm` | [`allocator/hard_limit_alarm.dg`](allocator/hard_limit_alarm.dg) | check passes; 8 expectations pass; audit strong, 18/18 mutations closed; 3 abstraction accepts; proof settles all claims |
 | Global PRNG output buffer cursor serialization | `src/random.c:sqlite3_randomness` | [`random/prng_serialization.dg`](random/prng_serialization.dg) | check passes; 4 expectations pass; audit strong, 22/22 mutations closed |
 | Global status highwater read/reset serialization | `src/status.c:sqlite3StatusUp`, `sqlite3_status64` | [`status/status64_reset.dg`](status/status64_reset.dg) | check passes; 6 expectations pass; audit strong, 17/17 mutations closed |
 | Automatic-extension registry count access and mutex contract | `src/loadext.c:sqlite3AutoLoadExtensions`, `sqlite3_auto_extension`, `sqlite3_cancel_auto_extension`, `sqlite3_reset_auto_extension` | [`loadext/registry_fastpath.dg`](loadext/registry_fastpath.dg) | check passes; 6 expectations pass; audit strong, 31/31 mutations closed; ThreadSanitizer reproduced the count race |
@@ -62,6 +62,11 @@ represent concurrency should be marked with a reason; they have not all been
 reviewed yet.
 
 ## Possible SQLite bugs
+
+**Reproduced heap limit overrun.** sqlite3Realloc uses the pre-alarm
+usage after releasing and reacquiring the memory mutex. A scheduled
+concurrent allocation left 9,216 bytes in use under a 7,168-byte limit.
+The [allocator notes](allocator/README.md) document the schedule and fix.
 
 **Sorter data race reported by ThreadSanitizer.** The original C worker
 reads typeMask concurrently with the writer in src/vdbesort.c. The

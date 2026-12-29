@@ -284,3 +284,11 @@ and close 4,000 connections in total. After final close, creating the same
 table on a fresh store must succeed. On M1 Pro, 24 alternating release
 MIR through LLVM LTO pairs gave 125.23 ms upstream and 123.13 ms with
 Danger. Danger won 19 pairs. This measures the combined workload.
+
+## Allocator alarm workload
+
+Four threads each perform 20,000 allocation, growth and free cycles under
+a low soft threshold. With release MIR and LLVM LTO on M1 Pro, 24 pairs
+gave 35.23 ms upstream and 35.74 ms with Danger. Danger won ten pairs.
+The [separate limit diagnostic](../danger/allocator/README.md) forces the
+stale usage interleaving and is excluded from these timings.

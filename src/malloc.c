@@ -214,12 +214,22 @@ sqlite3_int64 sqlite3_memory_highwater(int resetFlag){
 /*
 ** Trigger the alarm 
 */
+#ifdef SQLITE_DANGER
+extern int danger_heap_alarm(void*, const sqlite3_int64*, int, int);
+void danger_heap_release(int n){ sqlite3_release_memory(n); }
+sqlite3_int64 danger_heap_used(void){
+  assert( sqlite3_mutex_held(mem0.mutex) );
+  return sqlite3StatusValue(SQLITE_STATUS_MEMORY_USED);
+}
+#define HEAP_ALARM(n,growth) danger_heap_alarm(mem0.mutex,&mem0.hardLimit,n,growth)
+#else
 static void sqlite3MallocAlarm(int nByte){
   if( mem0.alarmThreshold<=0 ) return;
   sqlite3_mutex_leave(mem0.mutex);
   sqlite3_release_memory(nByte);
   sqlite3_mutex_enter(mem0.mutex);
 }
+#endif
 
 #ifdef SQLITE_DEBUG
 /*
@@ -264,6 +274,13 @@ static void mallocWithAlarm(int n, void **pp){
     sqlite3_int64 nUsed = sqlite3StatusValue(SQLITE_STATUS_MEMORY_USED);
     if( nUsed >= mem0.alarmThreshold - nFull ){
       AtomicStore(&mem0.nearlyFull, 1);
+#ifdef SQLITE_DANGER
+      if( !HEAP_ALARM(nFull,nFull) ){
+        test_oom_breakpoint(1);
+        *pp = 0;
+        return;
+      }
+#else
       sqlite3MallocAlarm(nFull);
       if( mem0.hardLimit ){
         nUsed = sqlite3StatusValue(SQLITE_STATUS_MEMORY_USED);
@@ -273,6 +290,7 @@ static void mallocWithAlarm(int n, void **pp){
           return;
         }
       }
+#endif
     }else{
       AtomicStore(&mem0.nearlyFull, 0);
     }
@@ -280,7 +298,11 @@ static void mallocWithAlarm(int n, void **pp){
   p = sqlite3GlobalConfig.m.xMalloc(nFull);
 #ifdef SQLITE_ENABLE_MEMORY_MANAGEMENT
   if( p==0 && mem0.alarmThreshold>0 ){
+#ifdef SQLITE_DANGER
+    if( HEAP_ALARM(nFull,nFull) )
+#else
     sqlite3MallocAlarm(nFull);
+#endif
     p = sqlite3GlobalConfig.m.xMalloc(nFull);
   }
 #endif
@@ -535,8 +557,12 @@ void *sqlite3Realloc(void *pOld, u64 nBytes){
     nDiff = nNew - nOld;
     if( nDiff>0 && (nUsed = sqlite3StatusValue(SQLITE_STATUS_MEMORY_USED)) >= 
           mem0.alarmThreshold-nDiff ){
+#ifdef SQLITE_DANGER
+      if( mem0.alarmThreshold>0 && !HEAP_ALARM(nDiff,nDiff) ){
+#else
       sqlite3MallocAlarm(nDiff);
       if( mem0.hardLimit>0 && nUsed >= mem0.hardLimit - nDiff ){
+#endif
         sqlite3_mutex_leave(mem0.mutex);
         test_oom_breakpoint(1);
         return 0;
@@ -545,7 +571,11 @@ void *sqlite3Realloc(void *pOld, u64 nBytes){
     pNew = sqlite3GlobalConfig.m.xRealloc(pOld, nNew);
 #ifdef SQLITE_ENABLE_MEMORY_MANAGEMENT
     if( pNew==0 && mem0.alarmThreshold>0 ){
+#ifdef SQLITE_DANGER
+      if( HEAP_ALARM((int)nBytes,nDiff) )
+#else
       sqlite3MallocAlarm((int)nBytes);
+#endif
       pNew = sqlite3GlobalConfig.m.xRealloc(pOld, nNew);
     }
 #endif

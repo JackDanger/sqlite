@@ -576,3 +576,23 @@ pub unsafe extern "C" fn danger_mem_unlink(
     *list.add(index as usize) = *list.add(*count as usize);
     (*count == 0) as i32
 }
+
+// The allocator mutex is held on entry and return. Neither usage nor the
+// configured limit may be cached across the unlocked reclamation call.
+unsafe extern "C" {
+    fn danger_heap_release(bytes: i32);
+    fn danger_heap_used() -> i64;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_heap_alarm(
+    mutex: *mut c_void, limit: *const i64, request: i32, growth: i32,
+) -> i32 {
+    danger_sqlite_leave(mutex);
+    danger_heap_release(request);
+    danger_sqlite_enter(mutex);
+    let current = *limit;
+    if growth > 0 && current > 0 && danger_heap_used() >= current - growth as i64 {
+        return 0;
+    }
+    1
+}
