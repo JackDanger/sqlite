@@ -28,6 +28,7 @@ bins = {"upstream": upstream, "danger": danger}
 samples = {name: [] for name in bins}
 paired_faster = 0
 with tempfile.TemporaryDirectory(prefix="sqlite-paired-") as tmp:
+    print(f"workload speedtest1 --size {size} --testset {testset} --big-transactions; rounds={rounds}")
     print("round,build,wall_s,sql_total_s")
     for round_no in range(rounds):
         order = ["upstream", "danger"] if round_no % 2 == 0 else ["danger", "upstream"]
