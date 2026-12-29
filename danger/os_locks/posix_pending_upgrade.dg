@@ -1,0 +1,116 @@
+// POSIX fcntl lock upgrade from unixLock()/posixUnlock() in src/os_unix.c.
+// A process already has one RESERVED handle and one SHARED handle. The
+// RESERVED handle tries EXCLUSIVE, fails the same-process nShared test, and
+// remains PENDING while the other readers drain. A later handle must not join.
+variant skip_pending_gate;
+variant ignore_same_process_refcount;
+variant clear_pending_on_busy;
+
+struct Inode {
+    inode_level: u8,       // NO=0, SHARED=1, RESERVED=2, PENDING=3, EXCLUSIVE=4
+    a_level: u8,
+    b_level: u8,
+    n_shared: u8,
+    external_readers: u8,
+    ever_pending: bool,
+    late_admitted: bool,
+    exclusive: bool,
+    busy_returned: bool,
+}
+shared inode: Mutex<Inode> = Inode {
+    inode_level: 2, a_level: 2, b_level: 1, n_shared: 2,
+    external_readers: 1, ever_pending: false, late_admitted: false,
+    exclusive: false, busy_returned: false,
+};
+shared external_released: bool = false;
+shared promotion_retried: bool = false;
+shared pending_seen: bool = false;
+shared retry_started: bool = false;
+shared local_reader_released: bool = false;
+
+proc PromoteReservedHandle {
+    // unixLock() obtains PENDING_BYTE before the SHARED range when a RESERVED
+    // handle asks for EXCLUSIVE. A BUSY result leaves the handle PENDING.
+    lock state = inode {
+        if !skip_pending_gate {
+            state.inode_level = 3;
+            state.a_level = 3;
+            state.ever_pending = true;
+        }
+        if !ignore_same_process_refcount && state.n_shared > 1 {
+            state.busy_returned = true;
+            if clear_pending_on_busy {
+                state.inode_level = 2;
+                state.a_level = 2;
+            }
+        }
+    }
+    store pending_seen = true;
+    let released = load external_released until |v| v;
+    if !ignore_same_process_refcount {
+        let local_released = load local_reader_released until |v| v;
+    }
+    store retry_started = true;
+    lock state = inode {
+        if state.external_readers == 0
+         && (state.n_shared == 1 || ignore_same_process_refcount)
+        {
+            state.inode_level = 4;
+            state.a_level = 4;
+            state.exclusive = true;
+        }
+    }
+    store promotion_retried = true;
+}
+
+proc ReleaseExistingSameProcessReader {
+    let pending = load pending_seen until |v| v;
+    lock state = inode {
+        if state.b_level == 1 {
+            state.b_level = 0;
+            state.n_shared -= 1;
+        }
+    }
+    store local_reader_released = true;
+}
+
+proc ReleaseExternalReader {
+    let pending = load pending_seen until |v| v;
+    lock state = inode {
+        if state.external_readers > 0 { state.external_readers -= 1; }
+    }
+    store external_released = true;
+}
+
+proc LateSameProcessReader {
+    let attempted = load pending_seen until |v| v;
+    lock state = inode {
+        // The inode-level PENDING state makes unixLock() reject a different
+        // handle's SHARED request before it can take the shared-byte range.
+        if state.inode_level < 3 {
+            state.n_shared += 1;
+            state.late_admitted = true;
+        }
+    }
+}
+
+invariant pending_gate_stays_closed: !inode.late_admitted;
+invariant exclusive_has_drained_all_readers: !inode.exclusive || (inode.n_shared == 1 && inode.external_readers == 0);
+invariant busy_upgrade_keeps_pending_gate: !(inode.ever_pending && inode.busy_returned && !retry_started) || inode.inode_level == 3;
+invariant retry_waits_for_local_reader_release: !inode.exclusive || inode.b_level == 0;
+
+expect [] => pass;
+expect [skip_pending_gate] => violates pending_gate_stays_closed;
+expect [ignore_same_process_refcount] => violates exclusive_has_drained_all_readers;
+expect [clear_pending_on_busy] => violates busy_upgrade_keeps_pending_gate;
+accept break_ReleaseExistingSameProcessReader_unlocked_inode: "Each fcntl transition and inode counter update is one pLockMutex-protected abstract step; kernel lock failures are represented by the BUSY/drain conditions rather than individual syscalls.";
+accept break_ReleaseExternalReader_unlocked_inode: "The external reader models another process's lock lifetime as one event; its actual scheduling and kernel ownership are outside this one-inode transition model.";
+accept break_PromoteReservedHandle_nowait_external_released: "The external-reader release wait is the modeled drain condition; removing it only changes which scheduler interleavings are included and is outside the invariant target.";
+accept break_PromoteReservedHandle_drop_promotion_retried: "The completion flag is bookkeeping for the model and does not represent a SQLite field or OS lock transition.";
+accept break_PromoteReservedHandle_equal_inode: "The equality is the concrete condition for requesting EXCLUSIVE in this bounded state; the injected inequality removes that transition rather than weakening an invariant about reachable states.";
+accept break_PromoteReservedHandle_either_inode_3: "The compound condition selects either the ordinary sole-reader case or the explicit mutant that ignores same-process references; changing OR to AND simply disables the tested mutant branch.";
+accept break_PromoteReservedHandle_nowait_local_reader_released: "The local-reader wait is the modeled retry after same-process `nShared` drained; deleting it only removes the retry requirement tested by the separate `exclusive_has_drained_all_readers` invariant.";
+accept break_PromoteReservedHandle_equal_inode_2: "This mutation disables the normal one-local-reader branch in the retry condition; it does not admit an unsafe exclusive state in this model.";
+accept break_ReleaseExistingSameProcessReader_nowait_pending_seen: "The modeled release scenario starts after the failed upgrade has entered PENDING; pre-pending release order is outside this scenario.";
+accept break_ReleaseExistingSameProcessReader_equal_inode: "The handle is initialized SHARED and the process is not modeling re-acquisition on that handle; the injected comparison mutation only changes reachability of that release step.";
+accept break_ReleaseExternalReader_nowait_pending_seen: "The modeled external drain occurs after the upgrade enters PENDING; an earlier external release is outside this focused schedule scenario.";

@@ -1,0 +1,25 @@
+// Helper facts for posix_pending_upgrade.dg, written by `danger prove posix_pending_upgrade.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof pending_gate_stays_closed {
+    fact !(LateSameProcessReader.at("lock state = inode") || pending_seen) || inode.inode_level >= 3;
+    fact !PromoteReservedHandle.at("store pending_seen = true") || inode.inode_level == 3;
+}
+
+proof exclusive_has_drained_all_readers {
+    fact !(LateSameProcessReader.at("lock state = inode") || pending_seen) || inode.inode_level >= 3;
+    fact inode.b_level == 0 || inode.n_shared > 1;
+    fact !PromoteReservedHandle.at("store pending_seen = true") || inode.inode_level == 3;
+}
+
+proof busy_upgrade_keeps_pending_gate {
+    fact !PromoteReservedHandle.at("lock state = inode", 2) || retry_started;
+}
+
+proof retry_waits_for_local_reader_release {
+    fact !(LateSameProcessReader.at("lock state = inode") || pending_seen) || inode.inode_level >= 3;
+    fact inode.b_level == 0 || inode.n_shared > 1;
+    fact !PromoteReservedHandle.at("store pending_seen = true") || inode.inode_level == 3;
+}

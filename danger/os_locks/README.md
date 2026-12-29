@@ -27,6 +27,36 @@ hazard, not a translation of the OS locking implementation.
 
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
 
+## POSIX same-process lock upgrade
+
+`posix_pending_upgrade.dg` models the inode-wide lock state transition in
+`unixLock()` and `posixUnlock()` in `src/os_unix.c`. It starts with two
+`unixFile` handles in one process: one holds RESERVED and one holds SHARED.
+When the first handle asks for EXCLUSIVE, SQLite obtains the PENDING byte,
+records PENDING in the file and inode state, and returns BUSY while
+`unixInodeInfo.nShared > 1`. That failed attempt deliberately leaves the
+PENDING gate in place. The second handle's unlock drops `nShared`; a reader
+from another process also drains; a retry can then take EXCLUSIVE. A later
+same-process handle is not admitted to SHARED during the pending interval.
+
+The three expected mutations remove the pending gate, ignore the
+same-process `nShared` guard, or clear PENDING after the BUSY return. Each
+breaks its matching claim. These are model mutations, not observed SQLite
+bugs. The model does not represent actual `fcntl()` calls, errno mapping,
+byte offsets, kernel lock ownership, NFS downgrade handling, threads racing
+inside syscalls, or a complete per-file lock state machine. It abstracts each
+inode-mutex-protected state transition as one step and bounds the scenario to
+two local handles and one external reader.
+
+With Danger `ab096c460cab5c558e6a755e0379b982ae5dc9bb`, `danger check` passes
+with eight settled claims, `danger test` passes all eight coarse/fine cases,
+and `danger audit` is strong (49 generated mutations closed). `danger prove`
+also settled every claim. This is a bounded protocol model and does not
+establish equivalence to SQLite's C implementation or prove absence of every
+POSIX locking defect.
+
+Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
+
 ## POSIX WAL shared-memory node lifetime
 
 `shm_node_lifetime.dg` models the `unixShmNode.nRef` lifetime protocol in
