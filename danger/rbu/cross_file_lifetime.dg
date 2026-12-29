@@ -1,0 +1,111 @@
+// RBU VFS main-db list lookup followed by WAL or xAccess use.
+// Source: ext/rbu/sqlite3rbu.c:rbuMainlistAdd, rbuMainlistRemove,
+// rbuFindMaindb, rbuVfsOpen, rbuVfsAccess, and rbuVfsClose.
+use std::sync::Mutex;
+
+variant no_connection_serialization;
+variant free_before_unlink;
+
+struct MainDb {
+    listed: bool,
+    live: bool,
+    borrowed: bool,
+    uses: u8,
+}
+
+shared connection: Mutex<bool> = false;
+shared list: Mutex<MainDb> = MainDb {
+    listed: true,
+    live: true,
+    borrowed: false,
+    uses: 0,
+};
+shared stale_use: bool = false;
+shared close_done: bool = false;
+
+proc WalLookupAndUse {
+    if !no_connection_serialization {
+        lock db = connection {
+            lock names = list {
+                if names.listed {
+                    names.borrowed = true;
+                }
+            }
+            lock names = list {
+                if names.borrowed {
+                    if names.live {
+                        names.uses += 1;
+                    } else {
+                        store stale_use = true;
+                    }
+                    names.borrowed = false;
+                }
+            }
+        }
+    } else {
+        lock names = list {
+            if names.listed {
+                names.borrowed = true;
+            }
+        }
+        lock names = list {
+            if names.borrowed {
+                if names.live {
+                    names.uses += 1;
+                } else {
+                    store stale_use = true;
+                }
+                names.borrowed = false;
+            }
+        }
+    }
+}
+
+proc MainDbClose {
+    if !no_connection_serialization {
+        lock db = connection {
+            if free_before_unlink {
+                lock names = list {
+                    names.live = false;
+                }
+                lock names = list {
+                    names.listed = false;
+                }
+            } else {
+                lock names = list {
+                    names.listed = false;
+                }
+                lock names = list {
+                    names.live = false;
+                }
+            }
+        }
+    } else {
+        if free_before_unlink {
+            lock names = list {
+                names.live = false;
+            }
+            lock names = list {
+                names.listed = false;
+            }
+        } else {
+            lock names = list {
+                names.listed = false;
+            }
+            lock names = list {
+                names.live = false;
+            }
+        }
+    }
+    store close_done = true;
+}
+
+invariant lookup_never_uses_a_closed_main_db: !stale_use;
+invariant listed_entry_is_live: !list.listed || list.live;
+invariant completed_close_unlinks_main_db: !close_done || !list.listed;
+invariant completed_lookup_has_no_borrow: !WalLookupAndUse[0].done() || !list.borrowed;
+
+expect [] => pass;
+expect [no_connection_serialization] => violates lookup_never_uses_a_closed_main_db;
+expect [free_before_unlink] => violates listed_entry_is_live;
+accept break_MainDbClose_drop_close_done: "The close_done flag records callback completion only; omitting it does not change main-handle list membership or lifetime.";
