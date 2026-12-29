@@ -19,6 +19,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Global initialization/shutdown and recursive master mutex lifecycle | `src/main.c:sqlite3_initialize`, `src/main.c:sqlite3_shutdown`, `src/mutex*.c` | [`mutex/global.dg`](mutex/global.dg) | check passes; 6 expectations pass; audit strong, 24/24 mutations closed |
 | Recursive mutex owner depth and try-lock exclusion | `src/mutex_unix.c:pthreadMutexTry/Leave`, `src/mutex_w32.c:winMutexTry/Leave`, `src/mutex.c` | [`mutex/recursive_contract.dg`](mutex/recursive_contract.dg) | check passes; 6 expectations pass; audit strong, 74/74 mutations closed; 2 scheduler-barrier accepts |
 | Connection API call serialization and close coordination | `src/main.c:sqlite3SafetyCheckOk`, `src/mutex.c`, `src/sqliteInt.h:sqlite3_mutex` | [`connection/api_mutex.dg`](connection/api_mutex.dg) | check passes; 6 expectations pass; audit strong, 47/47 mutations closed |
+| Cross-thread interrupt publication and statement activity-count lifetime | `src/main.c:sqlite3_interrupt`, `src/vdbeapi.c:sqlite3Step`, `src/util.c` | [`interrupt/statement_lifetime.dg`](interrupt/statement_lifetime.dg) | check passes; 12 expectations pass; audit strong, 72/72 mutations closed |
 | Named shared in-memory store open/close and final unlink | `src/memdb.c:memdbOpen`, `memdbClose` | [`memdb/shared_store_lifetime.dg`](memdb/shared_store_lifetime.dg) | check passes; 6 expectations pass; audit strong, 32/32 mutations closed; proof settles all claims |
 | Heap alarm unlock and hard-limit recheck | `src/malloc.c:sqlite3MallocAlarm`, `mallocWithAlarm` | [`allocator/hard_limit_alarm.dg`](allocator/hard_limit_alarm.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed; 3 abstraction accepts; proof settles all claims |
 | Global PRNG output buffer cursor serialization | `src/random.c:sqlite3_randomness` | [`random/prng_serialization.dg`](random/prng_serialization.dg) | check passes; 4 expectations pass; audit strong, 22/22 mutations closed |
@@ -39,8 +40,6 @@ the current language features.
 
 An independent source review found these core areas still unmodeled:
 
-- Cross-thread interrupt publication and statement reset/completion in
-  `src/main.c`, `src/vdbeapi.c` and `src/util.c`.
 - Automatic extension registry mutation/iteration in `src/loadext.c`.
 - POSIX inode lock promotion, downgrade and release paths in `src/os_unix.c`.
 - Shared status and memory accounting in `src/status.c`.
