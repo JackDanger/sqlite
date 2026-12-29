@@ -1,0 +1,24 @@
+# Concurrency coverage
+
+The checkout contains the complete SQLite upstream source at commit
+`eb562fa8a74a3ab103dba49b5c0f923dc00ee350`. The `.dg` files below are
+executable concurrency models of selected protocols. They do not replace the
+C implementations, and the SQL engine does not yet run in Danger.
+
+| SQLite mechanism | Source | Danger model | Current evidence |
+|---|---|---|---|
+| Rollback-journal admission, pending, reader drain and exclusive lock | `src/os_unix.c:unixLock` | [`vfs/rollback_lock.dg`](vfs/rollback_lock.dg) | check passes; 4 expectations pass; audit strong, 36/36 mutations closed |
+| Pager writer phases and serialized connections | `src/pager.c`, `src/btree.c` | [`pager/transition.dg`](pager/transition.dg) | check passes; 6 expectations pass; audit strong, 7/7 mutations closed |
+| WAL read marks, writer lock, checkpoint and restart | `src/wal.c`, `src/wal.h` | in progress | — |
+| Shared-cache table and schema locks | `src/sharedcache.c`, `src/btmutex.c` | in progress | — |
+| Online backup coordination with source and destination connections | `src/backup.c` | in progress | — |
+| Global and per-connection mutex behavior, recursive enter ordering | `src/mutex*.c`, `src/btmutex.c`, `src/main.c` | not yet modeled | — |
+| Page-cache coordination and shrink/purge | `src/pcache1.c`, `src/pcache.c` | not yet modeled | — |
+| Unlock notification and deadlock detection | `src/notify.c` | not yet modeled | — |
+| Unix and Windows VFS locking details, including process lifetime and byte-range interactions | `src/os_unix.c`, `src/os_win.c`, `src/os.c` | partially abstracted by the rollback model | no OS-level implementation equivalence claim |
+
+The source scan found direct synchronization or lock-operation references in
+86 top-level `src/` files. This table names the protocol areas currently
+covered or planned. It is not evidence that every concurrent path in those
+files has been modeled. The eventual runtime comparison needs a Danger SQLite
+engine that can execute the same SQL workload as the upstream C engine.

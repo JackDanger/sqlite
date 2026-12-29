@@ -17,8 +17,9 @@ The current model checks two reader processes and one writer. It abstracts
 POSIX byte-range locks, file descriptors, rollback journal I/O, process death,
 network filesystems, and Windows VFS behavior. It is not a translation of the
 SQLite VFS implementation. `danger test` passes the default and mutant cases;
-`danger audit` currently reports three unobserved mutations, so this model is
-not a complete audit of SQLite locking. `danger prove` also needs the pinned
-Z3 binary installed.
+`danger audit` closes all 36 generated mutations with no unnoticed or
+undecided breaks. This is a strong audit of this reduced model, not a complete
+audit of SQLite locking. `danger prove` was not run because the pinned Z3
+binary is unavailable on this machine.
 
 Upstream SQLite source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
