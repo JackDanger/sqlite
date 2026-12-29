@@ -37,6 +37,9 @@ Run every checked model together with `danger/verify-models.sh`. Set
 `DANGER=/path/to/current/danger` when the `danger` on `PATH` is older than
 the current language features.
 
+The latest full suite run used Danger `ab096c460cab5c558e6a755e0379b982ae5dc9bb`.
+All 24 current `.dg` models passed `check`, `test`, and strong mutation audit.
+
 ## Remaining concurrency surfaces
 
 An independent source review found these core areas still unmodeled:
