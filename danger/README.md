@@ -28,7 +28,7 @@ checks an abstraction and does not prove the FFI implementation.
 | Heap alarm unlock and hard-limit recheck | `src/malloc.c:sqlite3MallocAlarm`, `mallocWithAlarm` | [`allocator/hard_limit_alarm.dg`](allocator/hard_limit_alarm.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed; 3 abstraction accepts; proof settles all claims |
 | Global PRNG output buffer cursor serialization | `src/random.c:sqlite3_randomness` | [`random/prng_serialization.dg`](random/prng_serialization.dg) | check passes; 4 expectations pass; audit strong, 22/22 mutations closed |
 | Global status highwater read/reset serialization | `src/status.c:sqlite3StatusUp`, `sqlite3_status64` | [`status/status64_reset.dg`](status/status64_reset.dg) | check passes; 6 expectations pass; audit strong, 17/17 mutations closed |
-| Automatic-extension registry count access and mutex contract | `src/loadext.c:sqlite3AutoLoadExtensions`, `sqlite3_auto_extension`, `sqlite3_cancel_auto_extension`, `sqlite3_reset_auto_extension` | [`loadext/registry_fastpath.dg`](loadext/registry_fastpath.dg) | check passes; 6 expectations pass; audit strong, 31/31 mutations closed; source-race candidate remains unconfirmed |
+| Automatic-extension registry count access and mutex contract | `src/loadext.c:sqlite3AutoLoadExtensions`, `sqlite3_auto_extension`, `sqlite3_cancel_auto_extension`, `sqlite3_reset_auto_extension` | [`loadext/registry_fastpath.dg`](loadext/registry_fastpath.dg) | check passes; 6 expectations pass; audit strong, 31/31 mutations closed; ThreadSanitizer reproduced the count race |
 | vec1 worker job partition, private accumulation, and finish publication | `ext/vec1/vec1.c:ASSIGN_VECTORS_TO_JOB`, `vec1LloydsWork`, `vec1JobQueueFinishJobs` | [`vec1/training_partition.dg`](vec1/training_partition.dg) | check passes; 6 expectations pass; audit strong, 57/57 mutations closed |
 | RBU VFS main-handle list lookup and close lifetime | `ext/rbu/sqlite3rbu.c:rbuMainlistAdd`, `rbuMainlistRemove`, `rbuFindMaindb`, `rbuVfsOpen/Access/Close` | [`rbu/cross_file_lifetime.dg`](rbu/cross_file_lifetime.dg) | check passes; 6 expectations pass; audit strong, 20/20 mutations closed; 1 trace-only accept |
 | OPFS async worker request handoff and completion publication | `ext/wasm/api/opfs-common-shared.pp.js:opRun`, `sqlite3-opfs-async-proxy.pp.js:storeAndNotify/waitLoop` | [`wasm/opfs_single_flight.dg`](wasm/opfs_single_flight.dg) | check passes; 6 expectations pass; audit strong, 29/29 mutations closed |
@@ -69,19 +69,20 @@ separate bDone scheduling hint is an unconfirmed candidate. See the
 [sorter notes](sorter/README.md) for reproduction, scope and mitigation.
 
 
-All failures in completed models are deliberate mutations. The
-**unconfirmed possible concurrency bug** in `src/loadext.c` now has a bounded
-model: `sqlite3AutoLoadExtensions()` reads `wsdAutoext.nExt` before locking,
-while registration, cancellation and reset write it under
-`SQLITE_MUTEX_STATIC_MAIN`. The source comment above the registry says this
-mutex must be held while accessing it, and `sqlite3_open()` reaches the read
-under a different connection mutex. The API documentation says registered
-extensions run for each new connection. The model marks the source-shaped
-unlocked fast path as violating the serialized-access claim, but uses atomic
-cells and does not model C data-race undefined behavior. It does not establish
-that an overlapping open must invoke an extension registered concurrently.
-No ThreadSanitizer or runtime reproduction has been run, so this is still an
-unconfirmed candidate, not a confirmed SQLite defect.
+**Extension registry race reproduced under ThreadSanitizer.** The original
+C path reads wsdAutoext.nExt in sqlite3AutoLoadExtensions before acquiring
+STATIC_MAIN. In the mixed opens workload, TSan reported that four-byte
+read racing with sqlite3_reset_auto_extension setting the count to zero.
+The reader held the connection mutex and the writer held STATIC_MAIN.
+The bounded model flagged the access contract earlier. The runtime result
+does not establish which callbacks a concurrent open should observe.
+
+Run `bench/check-tsan.sh /tmp/sqlite-tsan` on arm64 macOS with the same
+backend tools as the benchmark. It builds separate diagnostic binaries
+and exits nonzero for any failed run. At 51b0be8 the original C paths
+reported both races. The corresponding Danger runs completed without a
+report, including instrumentation of the emitted LLVM IR. These workloads
+do not establish race freedom. Logs are saved per executable.
 
 The OPFS VFS also documents a historical file-deletion-while-waiting race in
 [`getSyncHandle()`](../ext/wasm/api/sqlite3-opfs-async-proxy.pp.js), with a

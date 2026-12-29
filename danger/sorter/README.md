@@ -49,3 +49,8 @@ The writer alone narrows the mask, and workers read a single snapshot.
 The join still publishes the actual result. One sanitizer run of the
 updated C build completed cleanly. The linked Danger object was built
 separately without sanitizer instrumentation, so coverage is incomplete.
+
+A subsequent run via bench/check-tsan.sh added sanitize_thread to the
+Danger IR before compilation and verified read and write instrumentation
+in the object. The original C path again reported typeMask. The instrumented
+Danger sorter finished without a report on that run.
