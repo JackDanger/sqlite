@@ -1,0 +1,28 @@
+// Source: src/btmutex.c, sqlite3BtreeEnterAll(). Multi-database connection
+// mutexes are acquired in pointer order so concurrent attach/backup paths do
+// not wait while holding opposite B-tree mutexes.
+param WORKERS: usize = 2;
+variant own_database_order;
+
+shared btree: [Mutex<bool>; 2] = [false; 2];
+
+proc connection[i in 0..WORKERS] {
+    if own_database_order {
+        lock first = btree[i % 2] {
+            lock second = btree[(i + 1) % 2] {
+                *first = true;
+                *second = true;
+            }
+        }
+    } else {
+        lock low = btree[0] {
+            lock high = btree[1] {
+                *low = true;
+                *high = true;
+            }
+        }
+    }
+}
+
+expect [] => pass;
+expect [own_database_order] => deadlock;

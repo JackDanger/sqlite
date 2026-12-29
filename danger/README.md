@@ -12,6 +12,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | WAL read marks, writer lock, checkpoint and restart | `src/wal.c`, `src/wal.h` | in progress | — |
 | Shared-cache table and schema locks | `src/sharedcache.c`, `src/btmutex.c` | in progress | — |
 | Online backup coordination with source and destination connections | `src/backup.c` | in progress | — |
+| Multi-B-tree lock ordering in a multi-database connection | `src/btmutex.c:sqlite3BtreeEnterAll` | [`mutex/btree_order.dg`](mutex/btree_order.dg) | check/test/audit strong, 4/4 mutations closed |
 | Global and per-connection mutex behavior, recursive enter ordering | `src/mutex*.c`, `src/btmutex.c`, `src/main.c` | not yet modeled | — |
 | Page-cache coordination and shrink/purge | `src/pcache1.c`, `src/pcache.c` | not yet modeled | — |
 | Unlock notification and deadlock detection | `src/notify.c` | not yet modeled | — |
