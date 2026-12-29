@@ -27,7 +27,7 @@ shared pager: Mutex<Pager> = Pager {
     invalid_commit: false, db_write_without_cache: false,
 };
 
-proc connection {
+proc connection[i in 0..2] {
     for step in 0..WRITES {
         lock page = pager {
             assert!(page.phase == READER, "transaction begins outside READER");
@@ -59,7 +59,7 @@ proc connection {
 invariant write_requires_cachemod: !pager.db_write_without_cache;
 invariant commit_follows_database_write: !pager.invalid_commit;
 invariant committed_page_count_is_durable: pager.committed_pages <= pager.database_pages;
-invariant all_transactions_accounted: !connection[0].done() || pager.dirty_pages == WRITES;
+invariant all_transactions_accounted: !(connection[0].done() && connection[1].done()) || pager.dirty_pages == WRITES * 2;
 
 expect [] => pass;
 expect [skip_cache_phase] => violates write_requires_cachemod;
