@@ -170,9 +170,15 @@ int sqlite3AppendOneUtf8Character(char *zOut, u32 v){
     }                                                      \
     if( c<0x80 || (c&0xFFFFF800)==0xD800 ){  c = 0xFFFD; } \
   }
+#ifdef SQLITE_DANGER
+extern u32 danger_utf8_read(const unsigned char**);
+#endif
 u32 sqlite3Utf8Read(
   const unsigned char **pz    /* Pointer to string from which to read char */
 ){
+#ifdef SQLITE_DANGER
+  return danger_utf8_read(pz);
+#else
   unsigned int c;
 
   /* Same as READ_UTF8() above but without the zTerm parameter.
@@ -187,6 +193,7 @@ u32 sqlite3Utf8Read(
     if( c<0x80 || (c&0xFFFFF800)==0xD800 ){  c = 0xFFFD; }
   }
   return c;
+#endif
 }
 
 /*

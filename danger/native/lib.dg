@@ -2097,3 +2097,391 @@ pub unsafe extern "C" fn danger_substr_text_range(
     *start_out = s1;
     *len_out = (s2 as usize - s1 as usize) as u64;
 }
+
+// UTF-8 decoder (src/utf.c: sqlite3Utf8Read) and LIKE/GLOB pattern matcher
+// (src/func.c: patternCompare).
+static UTF8_TRANS1: [u8; 64] = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+    0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x00, 0x01, 0x02, 0x03, 0x00, 0x01, 0x00, 0x00,
+];
+
+#[inline(always)]
+unsafe fn utf8_read(pz: &mut *const u8) -> u32 {
+    let mut c = **pz as u32;
+    *pz = (*pz).add(1);
+    if c >= 0xc0 {
+        c = *UTF8_TRANS1.as_ptr().add((c - 0xc0) as usize) as u32;
+        while (**pz & 0xc0) == 0x80 {
+            c = (c << 6) + (0x3f & (**pz as u32));
+            *pz = (*pz).add(1);
+        }
+        if c < 0x80 || (c & 0xffff_f800) == 0xd800 { c = 0xfffd; }
+    }
+    c
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_utf8_read(pz: *mut *const u8) -> u32 {
+    let mut p = *pz;
+    let c = utf8_read(&mut p);
+    *pz = p;
+    c
+}
+
+#[repr(C)]
+pub struct CompareInfo {
+    match_all: u8,
+    match_one: u8,
+    match_set: u8,
+    no_case: u8,
+}
+
+#[inline(always)]
+fn ascii_to_upper(c: u8) -> u8 {
+    if c >= b'a' && c <= b'z' { c - 32 } else { c }
+}
+
+#[inline(always)]
+fn ascii_to_lower(c: u8) -> u8 {
+    if c >= b'A' && c <= b'Z' { c + 32 } else { c }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_pattern_compare(
+    mut z_pattern: *const u8,
+    mut z_string: *const u8,
+    p_info: *const CompareInfo,
+    match_other: u32,
+) -> i32 {
+    let match_one = (*p_info).match_one as u32;
+    let match_all = (*p_info).match_all as u32;
+    let match_set = (*p_info).match_set;
+    let no_case = (*p_info).no_case;
+    let mut z_escaped: *const u8 = std::ptr::null();
+
+    loop {
+        let mut c = utf8_read(&mut z_pattern);
+        if c == 0 { break; }
+        if c == match_all {
+            loop {
+                c = utf8_read(&mut z_pattern);
+                if c == match_all { continue; }
+                if c == match_one && match_one != 0 {
+                    if utf8_read(&mut z_string) == 0 { return 2; }
+                    continue;
+                }
+                break;
+            }
+            if c == 0 {
+                return 0;
+            } else if c == match_other {
+                if match_set == 0 {
+                    c = utf8_read(&mut z_pattern);
+                    if c == 0 { return 2; }
+                } else {
+                    while *z_string != 0 {
+                        let bm = danger_pattern_compare(z_pattern.sub(1), z_string, p_info, match_other);
+                        if bm != 1 { return bm; }
+                        let b = *z_string;
+                        z_string = z_string.add(1);
+                        if b >= 0xc0 {
+                            while (*z_string & 0xc0) == 0x80 { z_string = z_string.add(1); }
+                        }
+                    }
+                    return 2;
+                }
+            }
+            if c < 0x80 {
+                let c_byte = c as u8;
+                let (s0, s1) = if no_case != 0 {
+                    (ascii_to_upper(c_byte), ascii_to_lower(c_byte))
+                } else {
+                    (c_byte, c_byte)
+                };
+                let mut nx = *z_pattern;
+                let mut ny = nx;
+                if nx >= 0x80 || (nx as u32) == match_all || (nx as u32) == match_one || (nx as u32) == match_other {
+                    nx = 0;
+                }
+                if no_case != 0 && nx != 0 {
+                    nx = ascii_to_upper(nx);
+                    ny = ascii_to_lower(ny);
+                }
+                loop {
+                    loop {
+                        let b = *z_string;
+                        if b == 0 || b == s0 || b == s1 { break; }
+                        z_string = z_string.add(1);
+                    }
+                    if *z_string == 0 { break; }
+                    z_string = z_string.add(1);
+                    if nx != 0 && *z_string != nx && *z_string != ny { continue; }
+                    let bm = danger_pattern_compare(z_pattern, z_string, p_info, match_other);
+                    if bm != 1 { return bm; }
+                }
+            } else {
+                loop {
+                    let c2 = utf8_read(&mut z_string);
+                    if c2 == 0 { break; }
+                    if c2 != c { continue; }
+                    let bm = danger_pattern_compare(z_pattern, z_string, p_info, match_other);
+                    if bm != 1 { return bm; }
+                }
+            }
+            return 2;
+        }
+        if c == match_other {
+            if match_set == 0 {
+                c = utf8_read(&mut z_pattern);
+                if c == 0 { return 1; }
+                z_escaped = z_pattern;
+            } else {
+                let mut prior_c = 0u32;
+                let mut seen = 0i32;
+                let mut invert = 0i32;
+                c = utf8_read(&mut z_string);
+                if c == 0 { return 1; }
+                let mut c2 = utf8_read(&mut z_pattern);
+                if c2 == b'^' as u32 {
+                    invert = 1;
+                    c2 = utf8_read(&mut z_pattern);
+                }
+                if c2 == b']' as u32 {
+                    if c == b']' as u32 { seen = 1; }
+                    c2 = utf8_read(&mut z_pattern);
+                }
+                while c2 != 0 && c2 != b']' as u32 {
+                    if c2 == b'-' as u32 && *z_pattern != b']' && *z_pattern != 0 && prior_c > 0 {
+                        c2 = utf8_read(&mut z_pattern);
+                        if c >= prior_c && c <= c2 { seen = 1; }
+                        prior_c = 0;
+                    } else {
+                        if c == c2 { seen = 1; }
+                        prior_c = c2;
+                    }
+                    c2 = utf8_read(&mut z_pattern);
+                }
+                if c2 == 0 || (seen ^ invert) == 0 { return 1; }
+                continue;
+            }
+        }
+        let c2 = utf8_read(&mut z_string);
+        if c == c2 { continue; }
+        if no_case != 0 && c < 0x80 && c2 < 0x80 && ascii_to_lower(c as u8) == ascii_to_lower(c2 as u8) {
+            continue;
+        }
+        if c == match_one && z_pattern != z_escaped && c2 != 0 { continue; }
+        return 1;
+    }
+    if *z_string == 0 { 0 } else { 1 }
+}
+
+// B-tree cell parsing, page defragmentation, and cell dropping (src/btree.c).
+#[repr(C)]
+pub struct CellInfo {
+    n_key: i64,
+    p_payload: *mut u8,
+    n_payload: u32,
+    n_local: u16,
+    n_size: u16,
+}
+
+#[inline(never)]
+unsafe fn adjust_size_for_overflow(
+    p_cell: *mut u8, min_local: u16, max_local: u16, usable_size: u32, p_info: *mut CellInfo,
+) {
+    let min_l = min_local as u32;
+    let max_l = max_local as u32;
+    let denom = usable_size.wrapping_sub(4);
+    if denom == 0 { return; }
+    let surplus = min_l.wrapping_add((*p_info).n_payload.wrapping_sub(min_l) % denom);
+    (*p_info).n_local = if surplus <= max_l { surplus as u16 } else { min_local };
+    let end = (*p_info).p_payload.add((*p_info).n_local as usize);
+    (*p_info).n_size = ((end as usize - p_cell as usize) + 4) as u16;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_btree_parse_cell_ptr(
+    p_cell: *mut u8, min_local: u16, max_local: u16, usable_size: u32, p_info: *mut CellInfo,
+) {
+    let mut p_iter = p_cell;
+    let mut n_payload = *p_iter as u64;
+    if n_payload >= 0x80 {
+        let p_end = p_iter.add(8);
+        n_payload &= 0x7f;
+        loop {
+            p_iter = p_iter.add(1);
+            let b = *p_iter;
+            n_payload = (n_payload << 7) | ((b & 0x7f) as u64);
+            if b < 0x80 || p_iter >= p_end { break; }
+        }
+        n_payload &= 0xffff_ffffu64;
+    }
+    p_iter = p_iter.add(1);
+
+    let mut i_key = 0u64;
+    let n_key_bytes = danger_get_varint(p_iter, &mut i_key);
+    p_iter = p_iter.add(n_key_bytes as usize);
+
+    (*p_info).n_key = i_key as i64;
+    (*p_info).n_payload = n_payload as u32;
+    (*p_info).p_payload = p_iter;
+    if n_payload <= max_local as u64 {
+        let mut sz = (n_payload as u16).wrapping_add((p_iter as usize - p_cell as usize) as u16);
+        if sz < 4 { sz = 4; }
+        (*p_info).n_size = sz;
+        (*p_info).n_local = n_payload as u16;
+    } else {
+        adjust_size_for_overflow(p_cell, min_local, max_local, usable_size, p_info);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_btree_parse_cell_ptr_index(
+    p_cell: *mut u8, child_ptr_size: u8, min_local: u16, max_local: u16, usable_size: u32, p_info: *mut CellInfo,
+) {
+    let mut p_iter = p_cell.add(child_ptr_size as usize);
+    let mut n_payload = *p_iter as u32;
+    if n_payload >= 0x80 {
+        let p_end = p_iter.add(8);
+        n_payload &= 0x7f;
+        loop {
+            p_iter = p_iter.add(1);
+            let b = *p_iter;
+            n_payload = (n_payload << 7) | ((b & 0x7f) as u32);
+            if b < 0x80 || p_iter >= p_end { break; }
+        }
+    }
+    p_iter = p_iter.add(1);
+    (*p_info).n_key = n_payload as i64;
+    (*p_info).n_payload = n_payload;
+    (*p_info).p_payload = p_iter;
+    if n_payload <= max_local as u32 {
+        let mut sz = (n_payload as u16).wrapping_add((p_iter as usize - p_cell as usize) as u16);
+        if sz < 4 { sz = 4; }
+        (*p_info).n_size = sz;
+        (*p_info).n_local = n_payload as u16;
+    } else {
+        adjust_size_for_overflow(p_cell, min_local, max_local, usable_size, p_info);
+    }
+}
+
+unsafe extern "C" {
+    fn danger_btree_cell_size(p_page: *mut c_void, p_cell: *const u8) -> u16;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_defragment_page(
+    data: *mut u8, temp: *mut u8, hdr: i32, cell_offset: i32, n_cell: i32,
+    usable_size: i32, n_free: i32, n_max_frag: i32, p_page: *mut c_void,
+) -> i32 {
+    let i_cell_first = cell_offset + 2 * n_cell;
+    let mut cbrk: i32;
+    let mut fast_done = false;
+    if (*data.add((hdr + 7) as usize) as i32) <= n_max_frag {
+        let i_free = get_be16(data.add((hdr + 1) as usize));
+        if i_free > usable_size - 4 { return 11; }
+        if i_free != 0 {
+            let i_free2 = get_be16(data.add(i_free as usize));
+            if i_free2 > usable_size - 4 { return 11; }
+            if i_free2 == 0 || (*data.add(i_free2 as usize) == 0 && *data.add((i_free2 + 1) as usize) == 0) {
+                let mut sz = get_be16(data.add((i_free + 2) as usize));
+                let mut sz2 = 0i32;
+                let top = get_be16(data.add((hdr + 5) as usize));
+                if top >= i_free { return 11; }
+                if i_free2 != 0 {
+                    if i_free + sz > i_free2 { return 11; }
+                    sz2 = get_be16(data.add((i_free2 + 2) as usize));
+                    if i_free2 + sz2 > usable_size { return 11; }
+                    std::ptr::copy(
+                        data.add((i_free + sz) as usize),
+                        data.add((i_free + sz + sz2) as usize),
+                        (i_free2 - (i_free + sz)) as usize,
+                    );
+                    sz += sz2;
+                } else if i_free + sz > usable_size {
+                    return 11;
+                }
+                cbrk = top + sz;
+                std::ptr::copy(data.add(top as usize), data.add(cbrk as usize), (i_free - top) as usize);
+                let mut p_addr = data.add(cell_offset as usize);
+                let p_end = data.add((cell_offset + n_cell * 2) as usize);
+                while p_addr < p_end {
+                    let pc = get_be16(p_addr);
+                    if pc < i_free { put_be16(p_addr, pc + sz); }
+                    else if pc < i_free2 { put_be16(p_addr, pc + sz2); }
+                    p_addr = p_addr.add(2);
+                }
+                fast_done = true;
+            } else {
+                cbrk = usable_size;
+            }
+        } else {
+            cbrk = usable_size;
+        }
+    } else {
+        cbrk = usable_size;
+    }
+
+    if !fast_done {
+        let i_cell_last = usable_size - 4;
+        let i_cell_start = get_be16(data.add((hdr + 5) as usize));
+        if n_cell > 0 {
+            std::ptr::copy_nonoverlapping(data, temp, usable_size as usize);
+            let mut i = 0i32;
+            while i < n_cell {
+                let p_addr = data.add((cell_offset + i * 2) as usize);
+                let pc = get_be16(p_addr);
+                if pc > i_cell_last { return 11; }
+                let size = danger_btree_cell_size(p_page, temp.add(pc as usize)) as i32;
+                cbrk -= size;
+                if cbrk < i_cell_start || pc + size > usable_size { return 11; }
+                put_be16(p_addr, cbrk);
+                std::ptr::copy_nonoverlapping(temp.add(pc as usize), data.add(cbrk as usize), size as usize);
+                i += 1;
+            }
+        }
+        *data.add((hdr + 7) as usize) = 0;
+    }
+
+    if (*data.add((hdr + 7) as usize) as i32) + cbrk - i_cell_first != n_free {
+        return 11;
+    }
+    put_be16(data.add((hdr + 5) as usize), cbrk);
+    *data.add((hdr + 1) as usize) = 0;
+    *data.add((hdr + 2) as usize) = 0;
+    std::ptr::write_bytes(data.add(i_cell_first as usize), 0, (cbrk - i_cell_first) as usize);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_drop_cell(
+    data: *mut u8, cell_idx: *mut u8, hdr: i32, child_ptr_size: i32,
+    usable_size: i32, fast_secure: i32, idx: i32, sz: i32,
+    n_cell: *mut u16, n_free: *mut i32,
+) -> i32 {
+    let ptr = cell_idx.add((2 * idx) as usize);
+    let pc = get_be16(ptr);
+    if pc + sz > usable_size { return 12; }
+    let rc = danger_page_free_space(data, hdr, usable_size, pc, sz, fast_secure, n_free);
+    if rc != 0 { return rc; }
+    *n_cell -= 1;
+    let rem = *n_cell as i32;
+    if rem == 0 {
+        std::ptr::write_bytes(data.add((hdr + 1) as usize), 0, 4);
+        *data.add((hdr + 7) as usize) = 0;
+        put_be16(data.add((hdr + 5) as usize), usable_size);
+        *n_free = usable_size - hdr - child_ptr_size - 8;
+    } else {
+        std::ptr::copy(ptr.add(2), ptr, (2 * (rem - idx)) as usize);
+        put_be16(data.add((hdr + 3) as usize), rem);
+        *n_free += 2;
+    }
+    0
+}

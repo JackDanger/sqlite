@@ -807,12 +807,18 @@ static const struct compareInfo likeInfoAlt = { '%', '_',   0, 0 };
 **
 ** This routine is usually quick, but can be N**2 in the worst case.
 */
+#ifdef SQLITE_DANGER
+extern int danger_pattern_compare(const u8*, const u8*, const struct compareInfo*, u32);
+#endif
 static int patternCompare(
   const u8 *zPattern,              /* The glob pattern */
   const u8 *zString,               /* The string to compare against the glob */
   const struct compareInfo *pInfo, /* Information about how to do the compare */
   u32 matchOther                   /* The escape char (LIKE) or '[' (GLOB) */
 ){
+#ifdef SQLITE_DANGER
+  return danger_pattern_compare(zPattern, zString, pInfo, matchOther);
+#else
   u32 c, c2;                       /* Next pattern and input string chars */
   u32 matchOne = pInfo->matchOne;  /* "?" or "_" */
   u32 matchAll = pInfo->matchAll;  /* "*" or "%" */
@@ -945,6 +951,7 @@ static int patternCompare(
     return SQLITE_NOMATCH;
   }
   return *zString==0 ? SQLITE_MATCH : SQLITE_NOMATCH;
+#endif
 }
 
 /*

@@ -1321,11 +1321,32 @@ static void btreeParseCellPtrNoPayload(
   pInfo->pPayload = 0;
   return;
 }
+#ifdef SQLITE_DANGER
+extern void danger_btree_parse_cell_ptr(u8*, u16, u16, u32, CellInfo*);
+extern void danger_btree_parse_cell_ptr_index(u8*, u8, u16, u16, u32, CellInfo*);
+extern int danger_defragment_page(
+  u8*, u8*, int, int, int, int, int, int, void*
+);
+u16 danger_btree_cell_size(void *pPage, const u8 *pCell){
+  return ((MemPage*)pPage)->xCellSize((MemPage*)pPage, (u8*)pCell);
+}
+extern int danger_drop_cell(
+  u8*, u8*, int, int, int, int, int, int, u16*, int*
+);
+#endif
 static void btreeParseCellPtr(
   MemPage *pPage,         /* Page containing the cell */
   u8 *pCell,              /* Pointer to the cell text. */
   CellInfo *pInfo         /* Fill in this structure */
 ){
+#ifdef SQLITE_DANGER
+  assert( sqlite3_mutex_held(pPage->pBt->mutex) );
+  assert( pPage->intKeyLeaf );
+  assert( pPage->childPtrSize==0 );
+  danger_btree_parse_cell_ptr(
+    pCell, pPage->minLocal, pPage->maxLocal, pPage->pBt->usableSize, pInfo
+  );
+#else
   u8 *pIter;              /* For scanning through pCell */
   u64 nPayload;           /* Number of bytes of cell payload */
   u64 iKey;               /* Extracted Key value */
@@ -1408,12 +1429,21 @@ static void btreeParseCellPtr(
   }else{
     btreeParseCellAdjustSizeForOverflow(pPage, pCell, pInfo);
   }
+#endif
 }
 static void btreeParseCellPtrIndex(
   MemPage *pPage,         /* Page containing the cell */
   u8 *pCell,              /* Pointer to the cell text. */
   CellInfo *pInfo         /* Fill in this structure */
 ){
+#ifdef SQLITE_DANGER
+  assert( sqlite3_mutex_held(pPage->pBt->mutex) );
+  assert( pPage->intKeyLeaf==0 );
+  danger_btree_parse_cell_ptr_index(
+    pCell, pPage->childPtrSize, pPage->minLocal, pPage->maxLocal,
+    pPage->pBt->usableSize, pInfo
+  );
+#else
   u8 *pIter;              /* For scanning through pCell */
   u32 nPayload;           /* Number of bytes of cell payload */
 
@@ -1447,6 +1477,7 @@ static void btreeParseCellPtrIndex(
   }else{
     btreeParseCellAdjustSizeForOverflow(pPage, pCell, pInfo);
   }
+#endif
 }
 static void btreeParseCell(
   MemPage *pPage,         /* Page containing the cell */
@@ -1676,6 +1707,18 @@ static void ptrmapPutOvflPtr(MemPage *pPage, MemPage *pSrc, u8 *pCell,int *pRC){
 ** cells are packed tightly at the end of the page.
 */
 static int defragmentPage(MemPage *pPage, int nMaxFrag){
+#ifdef SQLITE_DANGER
+  int rc;
+  assert( sqlite3PagerIswriteable(pPage->pDbPage) );
+  assert( pPage->pBt!=0 );
+  assert( pPage->nOverflow==0 );
+  rc = danger_defragment_page(
+    pPage->aData, sqlite3PagerTempSpace(pPage->pBt->pPager),
+    pPage->hdrOffset, pPage->cellOffset, pPage->nCell,
+    (int)pPage->pBt->usableSize, pPage->nFree, nMaxFrag, pPage
+  );
+  return rc==11 ? SQLITE_CORRUPT_PAGE(pPage) : rc;
+#else
   int i;                     /* Loop counter */
   int pc;                    /* Address of the i-th cell */
   int hdr;                   /* Offset to the page header */
@@ -1793,6 +1836,7 @@ defragment_out:
   memset(&data[iCellFirst], 0, cbrk-iCellFirst);
   assert( sqlite3PagerIswriteable(pPage->pDbPage) );
   return SQLITE_OK;
+#endif
 }
 
 /*
@@ -7422,6 +7466,21 @@ static int fillInCell(
 ** "sz" must be the number of bytes in the cell.
 */
 static void dropCell(MemPage *pPage, int idx, int sz, int *pRC){
+#ifdef SQLITE_DANGER
+  int rc;
+  if( *pRC ) return;
+  assert( idx>=0 && idx<pPage->nCell );
+  rc = danger_drop_cell(
+    pPage->aData, pPage->aCellIdx, pPage->hdrOffset, pPage->childPtrSize,
+    (int)pPage->pBt->usableSize, (pPage->pBt->btsFlags & BTS_FAST_SECURE)!=0,
+    idx, sz, &pPage->nCell, &pPage->nFree
+  );
+  if( rc==11 ){
+    *pRC = SQLITE_CORRUPT_PAGE(pPage);
+  }else if( rc==12 ){
+    *pRC = SQLITE_CORRUPT_BKPT;
+  }
+#else
   u32 pc;         /* Offset to cell content of cell being deleted */
   u8 *data;       /* pPage->aData */
   u8 *ptr;        /* Used to move bytes around within data[] */
@@ -7463,6 +7522,7 @@ static void dropCell(MemPage *pPage, int idx, int sz, int *pRC){
     put2byte(&data[hdr+3], pPage->nCell);
     pPage->nFree += 2;
   }
+#endif
 }
 
 /*
