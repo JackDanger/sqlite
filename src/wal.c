@@ -1170,10 +1170,24 @@ static void walUnlockExclusive(Wal *pWal, int lockIdx, int n){
 ** between 0 and (HASHTABLE_NSLOT-1).  The walNextHash() function advances
 ** the hash to the next value in the event of a collision.
 */
+#ifdef SQLITE_DANGER
+extern int danger_wal_hash(u32 iPage);
+extern int danger_wal_frame_page(u32 iFrame);
+extern u32 danger_wal_frame_pgno(volatile u32 *const *apWiData, u32 iFrame);
+extern int danger_wal_find_frame(
+  Wal *pWal, u32 pgno, u32 iLast, u32 minFrame,
+  i16 readLock, u8 bShmUnreliable, u32 *piRead
+);
+#endif
+
 static int walHash(u32 iPage){
   assert( iPage>0 );
   assert( (HASHTABLE_NSLOT & (HASHTABLE_NSLOT-1))==0 );
+#ifdef SQLITE_DANGER
+  return danger_wal_hash(iPage);
+#else
   return (iPage*HASHTABLE_HASH_1) & (HASHTABLE_NSLOT-1);
+#endif
 }
 static int walNextHash(int iPriorHash){
   return (iPriorHash+1)&(HASHTABLE_NSLOT-1);
@@ -1236,7 +1250,11 @@ static int walHashGet(
 ** are numbered starting from 0.
 */
 static int walFramePage(u32 iFrame){
+#ifdef SQLITE_DANGER
+  int iHash = danger_wal_frame_page(iFrame);
+#else
   int iHash = (iFrame+HASHTABLE_NPAGE-HASHTABLE_NPAGE_ONE-1) / HASHTABLE_NPAGE;
+#endif
   assert( (iHash==0 || iFrame>HASHTABLE_NPAGE_ONE)
        && (iHash>=1 || iFrame<=HASHTABLE_NPAGE_ONE)
        && (iHash<=1 || iFrame>(HASHTABLE_NPAGE_ONE+HASHTABLE_NPAGE))
@@ -1251,12 +1269,17 @@ static int walFramePage(u32 iFrame){
 ** Return the page number associated with frame iFrame in this WAL.
 */
 static u32 walFramePgno(Wal *pWal, u32 iFrame){
+#ifdef SQLITE_DANGER
+  SEH_INJECT_FAULT;
+  return danger_wal_frame_pgno((volatile u32 *const *)pWal->apWiData, iFrame);
+#else
   int iHash = walFramePage(iFrame);
   SEH_INJECT_FAULT;
   if( iHash==0 ){
     return pWal->apWiData[0][WALINDEX_HDR_SIZE/sizeof(u32) + iFrame - 1];
   }
   return pWal->apWiData[iHash][(iFrame-1-HASHTABLE_NPAGE_ONE)%HASHTABLE_NPAGE];
+#endif
 }
 
 /*
@@ -3723,11 +3746,38 @@ void sqlite3WalEndReadTransaction(Wal *pWal){
 ** Return SQLITE_OK if successful, or an error code if an error occurs. If an
 ** error does occur, the final value of *piRead is undefined.
 */
+#ifdef SQLITE_DANGER
+int danger_wal_hash_get(
+  Wal *pWal,
+  int iHash,
+  const u16 **ppHash,
+  const u32 **ppPgno,
+  u32 *piZero
+){
+  WalHashLoc sLoc;
+  int rc = walHashGet(pWal, iHash, &sLoc);
+  if( rc==SQLITE_OK ){
+    *ppHash = (const u16 *)sLoc.aHash;
+    *ppPgno = (const u32 *)sLoc.aPgno;
+    *piZero = sLoc.iZero;
+  }
+  return rc;
+}
+#endif
+
 static int walFindFrame(
   Wal *pWal,                      /* WAL handle */
   Pgno pgno,                      /* Database page number to read data for */
   u32 *piRead                     /* OUT: Frame number (or zero) */
 ){
+#ifdef SQLITE_DANGER
+  assert( pWal->readLock>=0 || pWal->lockError );
+  SEH_INJECT_FAULT;
+  return danger_wal_find_frame(
+    pWal, pgno, pWal->hdr.mxFrame, pWal->minFrame,
+    pWal->readLock, pWal->bShmUnreliable, piRead
+  );
+#else
   u32 iRead = 0;                  /* If !=0, WAL frame to return data from */
   u32 iLast = pWal->hdr.mxFrame;  /* Last page in WAL for this reader */
   int iHash;                      /* Used to loop through N hash tables */
@@ -3825,6 +3875,7 @@ static int walFindFrame(
 
   *piRead = iRead;
   return SQLITE_OK;
+#endif
 }
 
 /*

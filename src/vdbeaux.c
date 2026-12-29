@@ -4667,7 +4667,33 @@ static int SQLITE_NOINLINE doubleEq(double a, double b){ return a==b; }
 ** number.  Return negative, zero, or positive if the first (i64) is less than,
 ** equal to, or greater than the second (double).
 */
+#ifdef SQLITE_DANGER
+extern int danger_int_float_compare(i64 i, double r);
+extern int danger_record_compare_with_skip(
+  int nKey1, const void *pKey1,
+  const void *aMem, size_t memStride, u16 nField, i8 defaultRc,
+  const u8 *aSortFlags, const void *const *aColl, u16 nAllField,
+  u8 enc, void *db, u8 *pErrCode, u8 *pEqSeen, int bSkip
+);
+int danger_vdbe_cmp_str_coll(
+  const u8 *z1, int n1, u8 enc, void *db,
+  const void *pRhs, const void *pColl, u8 *pErrCode
+){
+  Mem mem1;
+  VVA_ONLY( mem1.szMalloc = 0; )
+  mem1.n = n1;
+  mem1.enc = enc;
+  mem1.db = (sqlite3*)db;
+  mem1.flags = MEM_Str;
+  mem1.z = (char*)z1;
+  return vdbeCompareMemString(&mem1, (const Mem*)pRhs, (const CollSeq*)pColl, pErrCode);
+}
+#endif
+
 int sqlite3IntFloatCompare(i64 i, double r){
+#ifdef SQLITE_DANGER
+  return danger_int_float_compare(i, r);
+#else
   if( sqlite3IsNaN(r) ){
     /* SQLite considers NaN to be a NULL. And all integer values are greater
     ** than NULL */
@@ -4684,6 +4710,7 @@ int sqlite3IntFloatCompare(i64 i, double r){
     testcase( doubleEq(r,((double)i)) );
     return (((double)i)<r) ? -1 : (((double)i)>r);
   }
+#endif
 }
 
 /*
@@ -4854,6 +4881,15 @@ int sqlite3VdbeRecordCompareWithSkip(
   UnpackedRecord *pPKey2,         /* Right key */
   int bSkip                       /* If true, skip the first field */
 ){
+#if defined(SQLITE_DANGER) && !defined(SQLITE_MIXED_ENDIAN_64BIT_FLOAT)
+  KeyInfo *pKeyInfo = pPKey2->pKeyInfo;
+  return danger_record_compare_with_skip(
+    nKey1, pKey1,
+    pPKey2->aMem, sizeof(Mem), pPKey2->nField, pPKey2->default_rc,
+    pKeyInfo->aSortFlags, (const void *const *)pKeyInfo->aColl, pKeyInfo->nAllField,
+    pKeyInfo->enc, pKeyInfo->db, &pPKey2->errCode, &pPKey2->eqSeen, bSkip
+  );
+#else
   u32 d1;                         /* Offset into aKey[] of next data element */
   int i;                          /* Index of next field to compare */
   u32 szHdr1;                     /* Size of record header in bytes */
@@ -5069,6 +5105,7 @@ int sqlite3VdbeRecordCompareWithSkip(
   );
   pPKey2->eqSeen = 1;
   return pPKey2->default_rc;
+#endif
 }
 int sqlite3VdbeRecordCompare(
   int nKey1, const void *pKey1,   /* Left key */

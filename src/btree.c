@@ -6232,6 +6232,51 @@ static int cursorOnLastPage(BtCursor *pCur){
 ** The pIdxKey->eqSeen field is set to 1 if there
 ** exists an entry in the table that exactly matches pIdxKey. 
 */
+#ifdef SQLITE_DANGER
+extern int danger_btree_index_search(
+  const u8 *aCellIdx, const u8 *aDataOfst, const u8 *aDataEnd,
+  u16 maskPage, u8 max1bytePayload, u16 maxLocal, u16 nCell,
+  void *pCur, const void *pXCmp, void *pIdxKey, int *pOutIdx, int *pOutC
+);
+int danger_btree_idx_cmp_local(
+  const void *pXCmp, int nCell, const void *pData, void *pIdxKey
+){
+  RecordCompare xCmp = (RecordCompare)pXCmp;
+  return xCmp(nCell, pData, (UnpackedRecord*)pIdxKey);
+}
+int danger_btree_idx_cmp_overflow(
+  void *pCurVoid, int idx, const u8 *pCell, void *pIdxKeyVoid, int *pOutC
+){
+  BtCursor *pCur = (BtCursor*)pCurVoid;
+  MemPage *pPage = pCur->pPage;
+  UnpackedRecord *pIdxKey = (UnpackedRecord*)pIdxKeyVoid;
+  void *pCellKey;
+  u8 * const pCellBody = (u8*)pCell - pPage->childPtrSize;
+  const int nOverrun = 18;
+  int nCell, rc;
+  pPage->xParseCell(pPage, pCellBody, &pCur->info);
+  nCell = (int)pCur->info.nKey;
+  if( nCell<2 || nCell/pCur->pBt->usableSize>pCur->pBt->nPage ){
+    return SQLITE_CORRUPT_PAGE(pPage);
+  }
+  pCellKey = sqlite3Malloc( (u64)nCell+(u64)nOverrun );
+  if( pCellKey==0 ){
+    return SQLITE_NOMEM_BKPT;
+  }
+  pCur->ix = (u16)idx;
+  rc = accessPayload(pCur, 0, nCell, (unsigned char*)pCellKey, 0);
+  memset(((u8*)pCellKey)+nCell,0,nOverrun);
+  pCur->curFlags &= ~BTCF_ValidOvfl;
+  if( rc ){
+    sqlite3_free(pCellKey);
+    return rc;
+  }
+  *pOutC = sqlite3VdbeRecordCompare(nCell, pCellKey, pIdxKey);
+  sqlite3_free(pCellKey);
+  return SQLITE_OK;
+}
+#endif
+
 int sqlite3BtreeIndexMoveto(
   BtCursor *pCur,          /* The cursor to be moved */
   UnpackedRecord *pIdxKey, /* Unpacked index key */
@@ -6325,6 +6370,28 @@ bypass_moveto_root:
     ** a moveToChild() or moveToRoot() call would have detected corruption.  */
     assert( pPage->nCell>0 );
     assert( pPage->intKey==0 );
+#ifdef SQLITE_DANGER
+    {
+      int dIdx = 0;
+      int drc = danger_btree_index_search(
+        pPage->aCellIdx, pPage->aDataOfst, pPage->aDataEnd,
+        pPage->maskPage, pPage->max1bytePayload, pPage->maxLocal, pPage->nCell,
+        pCur, (const void*)xRecordCompare, pIdxKey, &dIdx, &c
+      );
+      idx = (uptr)dIdx;
+      if( drc==1 ){
+        *pRes = 0;
+        rc = SQLITE_OK;
+        pCur->ix = (u16)idx;
+        if( pIdxKey->errCode ) rc = SQLITE_CORRUPT_BKPT;
+        goto moveto_index_finish;
+      }else if( drc!=0 ){
+        rc = drc==11 ? SQLITE_CORRUPT_PAGE(pPage) : drc;
+        goto moveto_index_finish;
+      }
+      lwr = upr = idx + (c<0 ? 1 : 0);
+    }
+#else
     lwr = 0;
     upr = pPage->nCell;
     idx = (upr-1)>>1;  /* idx = (lwr+upr-1)/2 */
@@ -6415,6 +6482,7 @@ bypass_moveto_root:
       if( lwr>=upr ) break;
       idx = (lwr+upr-1)>>1;  /* idx = (lwr+upr-1)/2 */
     }
+#endif
     assert( lwr==upr || (pPage->intKey && !pPage->leaf) );
     assert( pPage->isInit );
     if( pPage->leaf ){

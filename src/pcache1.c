@@ -1059,6 +1059,10 @@ static SQLITE_NOINLINE sqlite3_pcache_page *pcache1FetchStage2(
 ** the common case where pGroup->mutex is NULL.  The pcache1Fetch() wrapper
 ** invokes the appropriate routine.
 */
+#ifdef SQLITE_DANGER
+extern PgHdr1 *danger_pcache1_fetch_lookup(PgHdr1 **apHash, u32 nHash, u32 iKey, u32 *pnRecyclable);
+#endif
+
 static sqlite3_pcache_page *pcache1FetchNoMutex(
   sqlite3_pcache *p,
   unsigned int iKey,
@@ -1067,6 +1071,17 @@ static sqlite3_pcache_page *pcache1FetchNoMutex(
   PCache1 *pCache = (PCache1 *)p;
   PgHdr1 *pPage = 0;
 
+#ifdef SQLITE_DANGER
+  assert( pCache->nHash>0 && (pCache->nHash & (pCache->nHash-1))==0 );
+  pPage = danger_pcache1_fetch_lookup(pCache->apHash, pCache->nHash, iKey, &pCache->nRecyclable);
+  if( pPage ){
+    return &pPage->page;
+  }else if( createFlag ){
+    return pcache1FetchStage2(pCache, iKey, createFlag);
+  }else{
+    return 0;
+  }
+#else
   /* Step 1: Search the hash table for an existing entry.  nHash is always
   ** a power of two when the cache is in use (see pcache1ResizeHash()), so
   ** the modulo reduces to a mask, avoiding a hardware divide. */
@@ -1090,6 +1105,7 @@ static sqlite3_pcache_page *pcache1FetchNoMutex(
   }else{
     return 0;
   }
+#endif
 }
 #if PCACHE1_MIGHT_USE_GROUP_MUTEX
 static sqlite3_pcache_page *pcache1FetchWithMutex(

@@ -1562,6 +1562,17 @@ static int vdbeSortAllocUnpacked(SortSubtask *pTask){
 }
 
 
+#ifdef SQLITE_DANGER
+extern SorterRecord *danger_sorter_merge(SortSubtask *pTask, SorterRecord *p1, SorterRecord *p2);
+extern SorterRecord *danger_sorter_sort(SortSubtask *pTask, SorterRecord *pHead, u8 *aMemory);
+int danger_sorter_call_cmp(
+  SortSubtask *pTask, int *pbCached,
+  const void *pKey1, int nKey1, const void *pKey2, int nKey2
+){
+  return pTask->xCompare(pTask, pbCached, pKey1, nKey1, pKey2, nKey2);
+}
+#endif
+
 /*
 ** Merge the two sorted lists p1 and p2 into a single list.
 */
@@ -1570,6 +1581,10 @@ static SorterRecord *vdbeSorterMerge(
   SorterRecord *p1,               /* First list to merge */
   SorterRecord *p2                /* Second list to merge */
 ){
+#ifdef SQLITE_DANGER
+  assert( p1!=0 && p2!=0 );
+  return danger_sorter_merge(pTask, p1, p2);
+#else
   SorterRecord *pFinal = 0;
   SorterRecord **pp = &pFinal;
   int bCached = 0;
@@ -1601,6 +1616,7 @@ static SorterRecord *vdbeSorterMerge(
     }
   }
   return pFinal;
+#endif
 }
 
 /*
@@ -1629,9 +1645,19 @@ static SorterCompare vdbeSorterGetCompare(VdbeSorter *p){
 ** an error occurs.
 */
 static int vdbeSorterSort(SortSubtask *pTask, SorterList *pList){
+  int rc;
+#ifdef SQLITE_DANGER
+  rc = vdbeSortAllocUnpacked(pTask);
+  if( rc!=SQLITE_OK ) return rc;
+  pTask->xCompare = vdbeSorterGetCompare(pTask->pSorter);
+  pList->pList = danger_sorter_sort(pTask, pList->pList, pList->aMemory);
+  assert( pTask->pUnpacked->errCode==SQLITE_OK
+       || pTask->pUnpacked->errCode==SQLITE_NOMEM
+  );
+  return pTask->pUnpacked->errCode;
+#else
   int i;
   SorterRecord *p;
-  int rc;
   SorterRecord *aSlot[64];
 
   rc = vdbeSortAllocUnpacked(pTask);
@@ -1678,6 +1704,7 @@ static int vdbeSorterSort(SortSubtask *pTask, SorterList *pList){
        || pTask->pUnpacked->errCode==SQLITE_NOMEM
   );
   return pTask->pUnpacked->errCode;
+#endif
 }
 
 /*

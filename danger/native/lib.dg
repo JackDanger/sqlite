@@ -3289,3 +3289,623 @@ pub unsafe extern "C" fn danger_get_token(z: *const u8, out_kind: *mut u8) -> i6
     *out_kind = 26;
     i as i64
 }
+
+// =========================================================================
+// Wave 5: pcache1 fetch, WAL hash/frame lookup, sorter merge/sort,
+//         B-tree index search, int-float compare, full record comparator
+// =========================================================================
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_pcache1_fetch_lookup(
+    ap_hash: *mut *mut PageHeader,
+    n_hash: u32,
+    i_key: u32,
+    n_recyclable: *mut u32,
+) -> *mut PageHeader {
+    debug_assert!(n_hash > 0 && (n_hash & (n_hash - 1)) == 0);
+    let mut p_page = *ap_hash.add((i_key & (n_hash - 1)) as usize);
+    while !p_page.is_null() && (*p_page).key != i_key {
+        p_page = (*p_page).hash_next;
+    }
+    if !p_page.is_null() && !(*p_page).next.is_null() {
+        danger_pin(p_page, n_recyclable);
+    }
+    p_page
+}
+
+const WAL_HASHTABLE_NPAGE: u32 = 4096;
+const WAL_HASHTABLE_HASH_1: u32 = 383;
+const WAL_HASHTABLE_NSLOT: i32 = 8192;
+const WAL_HDR_U32S: usize = 34;
+const WAL_HASHTABLE_NPAGE_ONE: u32 = 4062;
+
+unsafe extern "C" {
+    fn danger_wal_hash_get(
+        p_wal: *mut c_void,
+        i_hash: i32,
+        out_a_hash: *mut *const u16,
+        out_a_pgno: *mut *const u32,
+        out_i_zero: *mut u32,
+    ) -> i32;
+    fn danger_sorter_call_cmp(
+        p_task: *mut c_void,
+        pb_cached: *mut i32,
+        p_key1: *const u8,
+        n_key1: i32,
+        p_key2: *const u8,
+        n_key2: i32,
+    ) -> i32;
+    fn danger_btree_idx_cmp_local(
+        p_x_cmp: *const c_void,
+        n_cell: i32,
+        p_data: *const u8,
+        p_idx_key: *mut c_void,
+    ) -> i32;
+    fn danger_btree_idx_cmp_overflow(
+        p_cur: *mut c_void,
+        idx: i32,
+        p_cell: *const u8,
+        p_idx_key: *mut c_void,
+        out_c: *mut i32,
+    ) -> i32;
+    fn danger_vdbe_cmp_str_coll(
+        z1: *const u8,
+        n1: i32,
+        enc: u8,
+        db: *mut c_void,
+        p_rhs: *const u8,
+        p_coll: *const c_void,
+        err_code: *mut u8,
+    ) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_wal_hash(i_page: u32) -> i32 {
+    (i_page.wrapping_mul(WAL_HASHTABLE_HASH_1) & ((WAL_HASHTABLE_NSLOT - 1) as u32)) as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_wal_frame_page(i_frame: u32) -> i32 {
+    ((i_frame.wrapping_add(WAL_HASHTABLE_NPAGE - WAL_HASHTABLE_NPAGE_ONE - 1)) >> 12) as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_wal_frame_pgno(
+    ap_wi_data: *const *const u32,
+    i_frame: u32,
+) -> u32 {
+    let i_hash = danger_wal_frame_page(i_frame);
+    if i_hash == 0 {
+        *(*ap_wi_data).add(WAL_HDR_U32S + (i_frame as usize) - 1)
+    } else {
+        let idx = (i_frame.wrapping_sub(1 + WAL_HASHTABLE_NPAGE_ONE) & (WAL_HASHTABLE_NPAGE - 1)) as usize;
+        *(*ap_wi_data.add(i_hash as usize)).add(idx)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_wal_find_frame(
+    p_wal: *mut c_void,
+    pgno: u32,
+    i_last: u32,
+    min_frame: u32,
+    read_lock: i16,
+    b_shm_unreliable: u8,
+    pi_read: *mut u32,
+) -> i32 {
+    if i_last == 0 || (read_lock == 0 && b_shm_unreliable == 0) {
+        *pi_read = 0;
+        return 0;
+    }
+    let mut i_read = 0u32;
+    let i_min_hash = danger_wal_frame_page(min_frame);
+    let mut i_hash = danger_wal_frame_page(i_last);
+    while i_hash >= i_min_hash {
+        let mut a_hash: *const u16 = std::ptr::null();
+        let mut a_pgno: *const u32 = std::ptr::null();
+        let mut i_zero: u32 = 0;
+        let rc = danger_wal_hash_get(p_wal, i_hash, &mut a_hash, &mut a_pgno, &mut i_zero);
+        if rc != 0 {
+            return rc;
+        }
+        let mut n_collide = WAL_HASHTABLE_NSLOT;
+        let mut i_key = danger_wal_hash(pgno);
+        loop {
+            let slot_ptr = a_hash.add(i_key as usize) as *const std::sync::atomic::AtomicU16;
+            let i_h = (*slot_ptr).load(Ordering::Relaxed) as u32;
+            if i_h == 0 {
+                break;
+            }
+            let i_frame = i_h + i_zero;
+            if i_frame <= i_last
+                && i_frame >= min_frame
+                && *a_pgno.add(((i_h - 1) & (WAL_HASHTABLE_NPAGE - 1)) as usize) == pgno
+            {
+                i_read = i_frame;
+            }
+            let prev = n_collide;
+            n_collide -= 1;
+            if prev == 0 {
+                *pi_read = 0;
+                return 11; // SQLITE_CORRUPT_BKPT
+            }
+            i_key = (i_key + 1) & (WAL_HASHTABLE_NSLOT - 1);
+        }
+        if i_read != 0 {
+            break;
+        }
+        i_hash -= 1;
+    }
+    *pi_read = i_read;
+    0
+}
+
+#[repr(C)]
+pub struct SorterRecord {
+    n_val: i32,
+    _pad: i32,
+    next_or_off: usize,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_sorter_merge(
+    p_task: *mut c_void,
+    mut p1: *mut SorterRecord,
+    mut p2: *mut SorterRecord,
+) -> *mut SorterRecord {
+    let mut p_final: *mut SorterRecord = std::ptr::null_mut();
+    let mut pp: *mut *mut SorterRecord = &mut p_final;
+    let mut b_cached: i32 = 0;
+    loop {
+        let k1 = (p1 as *const u8).add(16);
+        let k2 = (p2 as *const u8).add(16);
+        let res = danger_sorter_call_cmp(p_task, &mut b_cached, k1, (*p1).n_val, k2, (*p2).n_val);
+        if res <= 0 {
+            *pp = p1;
+            pp = (&raw mut (*p1).next_or_off) as *mut *mut SorterRecord;
+            p1 = (*p1).next_or_off as *mut SorterRecord;
+            if p1.is_null() {
+                *pp = p2;
+                break;
+            }
+        } else {
+            *pp = p2;
+            pp = (&raw mut (*p2).next_or_off) as *mut *mut SorterRecord;
+            p2 = (*p2).next_or_off as *mut SorterRecord;
+            b_cached = 0;
+            if p2.is_null() {
+                *pp = p1;
+                break;
+            }
+        }
+    }
+    p_final
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_sorter_sort(
+    p_task: *mut c_void,
+    mut p: *mut SorterRecord,
+    a_memory: *mut u8,
+) -> *mut SorterRecord {
+    let mut a_slot: [*mut SorterRecord; 64] = [std::ptr::null_mut(); 64];
+    let slots = a_slot.as_mut_ptr();
+    while !p.is_null() {
+        let p_next = if !a_memory.is_null() {
+            if (p as *mut u8) == a_memory {
+                std::ptr::null_mut()
+            } else {
+                let i_next = (*p).next_or_off as u32 as i32;
+                a_memory.add(i_next as usize) as *mut SorterRecord
+            }
+        } else {
+            (*p).next_or_off as *mut SorterRecord
+        };
+        (*p).next_or_off = 0;
+        let mut i = 0usize;
+        while !(*slots.add(i)).is_null() {
+            p = danger_sorter_merge(p_task, p, *slots.add(i));
+            *slots.add(i) = std::ptr::null_mut();
+            i += 1;
+        }
+        *slots.add(i) = p;
+        p = p_next;
+    }
+    let mut out: *mut SorterRecord = std::ptr::null_mut();
+    let mut i = 0usize;
+    while i < 64 {
+        let s = *slots.add(i);
+        if !s.is_null() {
+            out = if !out.is_null() {
+                danger_sorter_merge(p_task, out, s)
+            } else {
+                s
+            };
+        }
+        i += 1;
+    }
+    out
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_btree_index_search(
+    a_cell_idx: *const u8,
+    a_data_ofst: *const u8,
+    a_data_end: *const u8,
+    mask_page: u16,
+    max1byte: u8,
+    max_local: u16,
+    n_cell_page: u16,
+    p_cur: *mut c_void,
+    p_x_cmp: *const c_void,
+    p_idx_key: *mut c_void,
+    out_idx: *mut i32,
+    out_c: *mut i32,
+) -> i32 {
+    let mut lwr: i32 = 0;
+    let mut upr: i32 = n_cell_page as i32;
+    let mut idx: i32 = (upr - 1) >> 1;
+    let mask = mask_page as usize;
+    let max1 = max1byte as i32;
+    let maxl = max_local as i32;
+    let c_final: i32;
+    loop {
+        let cell_ptr_slot = a_cell_idx.add((2 * idx) as usize);
+        let cell_off = (((*cell_ptr_slot as usize) << 8) | (*cell_ptr_slot.add(1) as usize)) & mask;
+        let p_cell = a_data_ofst.add(cell_off);
+        let b0 = *p_cell as i32;
+        let c: i32;
+        if b0 <= max1 {
+            if p_cell.add(b0 as usize) >= a_data_end {
+                return 11; // SQLITE_CORRUPT_PAGE
+            }
+            c = danger_btree_idx_cmp_local(p_x_cmp, b0, p_cell.add(1), p_idx_key);
+        } else {
+            let b1 = *p_cell.add(1) as i32;
+            let n_cell = ((b0 & 0x7f) << 7) + b1;
+            if (b1 & 0x80) == 0 && n_cell <= maxl && p_cell.add(n_cell as usize) < a_data_end {
+                c = danger_btree_idx_cmp_local(p_x_cmp, n_cell, p_cell.add(2), p_idx_key);
+            } else {
+                let mut ov_c: i32 = 0;
+                let rc = danger_btree_idx_cmp_overflow(p_cur, idx, p_cell, p_idx_key, &mut ov_c);
+                if rc != 0 {
+                    return rc;
+                }
+                c = ov_c;
+            }
+        }
+        if c < 0 {
+            lwr = idx + 1;
+        } else if c > 0 {
+            upr = idx;
+        } else {
+            *out_idx = idx;
+            *out_c = 0;
+            return 1; // exact match
+        }
+        if lwr >= upr {
+            c_final = c;
+            break;
+        }
+        idx = (lwr + upr - 1) >> 1;
+    }
+    *out_idx = idx;
+    *out_c = c_final;
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_int_float_compare(i: i64, r: f64) -> i32 {
+    if r.is_nan() {
+        return 1;
+    }
+    if r < -9223372036854775808.0 {
+        return 1;
+    }
+    if r >= 9223372036854775808.0 {
+        return -1;
+    }
+    let y = r as i64;
+    if i < y {
+        return -1;
+    }
+    if i > y {
+        return 1;
+    }
+    let di = i as f64;
+    if di < r {
+        -1
+    } else if di > r {
+        1
+    } else {
+        0
+    }
+}
+
+#[inline(always)]
+unsafe fn decode_record_int(serial_type: u32, buf: *const u8) -> i64 {
+    match serial_type {
+        1 => (*buf as i8) as i64,
+        2 => (((*buf as i8) as i64) << 8) | (*buf.add(1) as i64),
+        3 => (((*buf as i8) as i64) << 16)
+            | ((*buf.add(1) as i64) << 8)
+            | (*buf.add(2) as i64),
+        4 => (((*buf as i8) as i64) << 24)
+            | ((*buf.add(1) as i64) << 16)
+            | ((*buf.add(2) as i64) << 8)
+            | (*buf.add(3) as i64),
+        5 => (((*buf as i8) as i64) << 40)
+            | ((*buf.add(1) as i64) << 32)
+            | ((*buf.add(2) as i64) << 24)
+            | ((*buf.add(3) as i64) << 16)
+            | ((*buf.add(4) as i64) << 8)
+            | (*buf.add(5) as i64),
+        6 => (((*buf as u64) << 56)
+            | ((*buf.add(1) as u64) << 48)
+            | ((*buf.add(2) as u64) << 40)
+            | ((*buf.add(3) as u64) << 32)
+            | ((*buf.add(4) as u64) << 24)
+            | ((*buf.add(5) as u64) << 16)
+            | ((*buf.add(6) as u64) << 8)
+            | (*buf.add(7) as u64)) as i64,
+        _ => (serial_type - 8) as i64, // 8 => 0, 9 => 1
+    }
+}
+
+#[inline(always)]
+unsafe fn decode_be_f64_bits(buf: *const u8) -> u64 {
+    ((*buf as u64) << 56)
+        | ((*buf.add(1) as u64) << 48)
+        | ((*buf.add(2) as u64) << 40)
+        | ((*buf.add(3) as u64) << 32)
+        | ((*buf.add(4) as u64) << 24)
+        | ((*buf.add(5) as u64) << 16)
+        | ((*buf.add(6) as u64) << 8)
+        | (*buf.add(7) as u64)
+}
+
+#[inline(always)]
+unsafe fn is_all_zero_bytes(z: *const u8, n: usize) -> bool {
+    let mut k = 0usize;
+    while k < n {
+        if *z.add(k) != 0 {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+#[inline(always)]
+unsafe fn memcmp_bytes(a: *const u8, b: *const u8, n: usize) -> i32 {
+    let mut k = 0usize;
+    while k < n {
+        let ca = *a.add(k);
+        let cb = *b.add(k);
+        if ca != cb {
+            return (ca as i32) - (cb as i32);
+        }
+        k += 1;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_record_compare_with_skip(
+    n_key1: i32,
+    p_key1: *const u8,
+    a_mem: *const u8,
+    mem_stride: usize,
+    n_field: u16,
+    default_rc: i8,
+    a_sort_flags: *const u8,
+    a_coll: *const *const c_void,
+    n_all_field: u16,
+    enc: u8,
+    db: *mut c_void,
+    err_code: *mut u8,
+    eq_seen: *mut u8,
+    b_skip: i32,
+) -> i32 {
+    let a_key1 = p_key1;
+    let mut sz_hdr1: u32 = 0;
+    let mut idx1: u32;
+    let mut d1: u32;
+    let mut i: usize;
+    let mut p_rhs = a_mem;
+
+    if b_skip != 0 {
+        let mut s1 = *a_key1.add(1) as u32;
+        if s1 < 0x80 {
+            idx1 = 2;
+        } else {
+            idx1 = 1 + (danger_get_varint32(a_key1.add(1), &mut s1) as u32);
+        }
+        sz_hdr1 = *a_key1 as u32;
+        d1 = sz_hdr1 + danger_vdbe_serial_type_len(s1);
+        i = 1;
+        p_rhs = p_rhs.add(mem_stride);
+    } else {
+        let b0 = *a_key1 as u32;
+        if b0 < 0x80 {
+            sz_hdr1 = b0;
+            idx1 = 1;
+        } else {
+            idx1 = danger_get_varint32(a_key1, &mut sz_hdr1) as u32;
+        }
+        d1 = sz_hdr1;
+        i = 0;
+    }
+
+    if d1 > (n_key1 as u32) {
+        *err_code = 11; // SQLITE_CORRUPT_BKPT
+        return 0;
+    }
+
+    const MEM_INT_REAL: u16 = 0x0020;
+
+    loop {
+        let rhs = p_rhs as *const MemPrefix;
+        let rhs_flags = (*rhs).flags;
+        let mut rc: i32 = 0;
+        let serial_type: u32;
+
+        if (rhs_flags & (MEM_INT | MEM_INT_REAL)) != 0 {
+            serial_type = *a_key1.add(idx1 as usize) as u32;
+            if serial_type >= 10 {
+                rc = if serial_type == 10 { -1 } else { 1 };
+            } else if serial_type == 0 {
+                rc = -1;
+            } else if serial_type == 7 {
+                let bits = decode_be_f64_bits(a_key1.add(d1 as usize));
+                let r = f64::from_bits(bits);
+                rc = -danger_int_float_compare((*rhs).u, r);
+            } else {
+                let lhs = decode_record_int(serial_type, a_key1.add(d1 as usize));
+                let r_i = (*rhs).u;
+                if lhs < r_i {
+                    rc = -1;
+                } else if lhs > r_i {
+                    rc = 1;
+                }
+            }
+        } else if (rhs_flags & MEM_REAL) != 0 {
+            serial_type = *a_key1.add(idx1 as usize) as u32;
+            if serial_type >= 10 {
+                rc = if serial_type == 10 { -1 } else { 1 };
+            } else if serial_type == 0 {
+                rc = -1;
+            } else if serial_type == 7 {
+                let bits = decode_be_f64_bits(a_key1.add(d1 as usize));
+                if (bits << 1) > 0xffe0_0000_0000_0000u64 {
+                    rc = -1;
+                } else {
+                    let lhs_r = f64::from_bits(bits);
+                    let rhs_r = f64::from_bits((*rhs).u as u64);
+                    if lhs_r < rhs_r {
+                        rc = -1;
+                    } else if lhs_r > rhs_r {
+                        rc = 1;
+                    }
+                }
+            } else {
+                let lhs_i = decode_record_int(serial_type, a_key1.add(d1 as usize));
+                let rhs_r = f64::from_bits((*rhs).u as u64);
+                rc = danger_int_float_compare(lhs_i, rhs_r);
+            }
+        } else if (rhs_flags & MEM_STR) != 0 {
+            let b = *a_key1.add(idx1 as usize) as u32;
+            if b < 0x80 {
+                serial_type = b;
+            } else {
+                let mut st = 0u32;
+                danger_get_varint32(a_key1.add(idx1 as usize), &mut st);
+                serial_type = st;
+            }
+            if serial_type < 12 {
+                rc = -1;
+            } else if (serial_type & 1) == 0 {
+                rc = 1;
+            } else {
+                let n1 = ((serial_type - 12) >> 1) as i32;
+                if d1.wrapping_add(n1 as u32) > (n_key1 as u32) || (n_all_field as usize) <= i {
+                    *err_code = 11;
+                    return 0;
+                }
+                let p_coll = *a_coll.add(i);
+                if !p_coll.is_null() {
+                    rc = danger_vdbe_cmp_str_coll(
+                        a_key1.add(d1 as usize),
+                        n1,
+                        enc,
+                        db,
+                        p_rhs,
+                        p_coll,
+                        err_code,
+                    );
+                } else {
+                    let n2 = (*rhs).n;
+                    let n_cmp = if n1 < n2 { n1 } else { n2 };
+                    rc = memcmp_bytes(a_key1.add(d1 as usize), (*rhs).z, n_cmp as usize);
+                    if rc == 0 {
+                        rc = n1 - n2;
+                    }
+                }
+            }
+        } else if (rhs_flags & MEM_BLOB) != 0 {
+            let b = *a_key1.add(idx1 as usize) as u32;
+            if b < 0x80 {
+                serial_type = b;
+            } else {
+                let mut st = 0u32;
+                danger_get_varint32(a_key1.add(idx1 as usize), &mut st);
+                serial_type = st;
+            }
+            if serial_type < 12 || (serial_type & 1) != 0 {
+                rc = -1;
+            } else {
+                let n_str = ((serial_type - 12) >> 1) as i32;
+                if d1.wrapping_add(n_str as u32) > (n_key1 as u32) {
+                    *err_code = 11;
+                    return 0;
+                }
+                if (rhs_flags & MEM_ZERO) != 0 {
+                    if !is_all_zero_bytes(a_key1.add(d1 as usize), n_str as usize) {
+                        rc = 1;
+                    } else {
+                        rc = n_str - ((*rhs).u as i32);
+                    }
+                } else {
+                    let n2 = (*rhs).n;
+                    let n_cmp = if n_str < n2 { n_str } else { n2 };
+                    rc = memcmp_bytes(a_key1.add(d1 as usize), (*rhs).z, n_cmp as usize);
+                    if rc == 0 {
+                        rc = n_str - n2;
+                    }
+                }
+            }
+        } else {
+            serial_type = *a_key1.add(idx1 as usize) as u32;
+            if serial_type == 0
+                || serial_type == 10
+                || (serial_type == 7
+                    && (decode_be_f64_bits(a_key1.add(d1 as usize)) << 1)
+                        > 0xffe0_0000_0000_0000u64)
+            {
+                // rc stays 0
+            } else {
+                rc = 1;
+            }
+        }
+
+        if rc != 0 {
+            let sort_flags = *a_sort_flags.add(i);
+            if sort_flags != 0 {
+                let is_null = serial_type == 0 || (rhs_flags & MEM_NULL) != 0;
+                let desc = (sort_flags & 0x01) != 0;
+                if (sort_flags & 0x02) == 0 || (desc != is_null) {
+                    rc = -rc;
+                }
+            }
+            return rc;
+        }
+
+        i += 1;
+        if i == (n_field as usize) {
+            break;
+        }
+        p_rhs = p_rhs.add(mem_stride);
+        d1 = d1.wrapping_add(danger_vdbe_serial_type_len(serial_type));
+        if d1 > (n_key1 as u32) {
+            break;
+        }
+        idx1 = idx1.wrapping_add(danger_varint_len(serial_type as u64) as u32);
+        if idx1 >= sz_hdr1 {
+            *err_code = 11;
+            return 0;
+        }
+    }
+
+    *eq_seen = 1;
+    default_rc as i32
+}
