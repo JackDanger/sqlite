@@ -52,11 +52,14 @@ added here.
 
 ## Possible SQLite bugs
 
-No concurrency bug in unmodified SQLite source has been identified in this
-pass. The failing `expect` cases so far are deliberate model mutations used to
-check that claims catch broken locking or publication. A source-grounded trace
-that exposes a behavior in SQLite itself will be recorded here with its source
-location and reproduction before it is called a possible SQLite bug.
+All failures in completed models so far are deliberate mutations. One
+**unconfirmed possible concurrency bug** is under investigation in
+`src/loadext.c`: `sqlite3AutoLoadExtensions()` reads `wsdAutoext.nExt` before
+locking, while registration, cancellation and reset write that field under
+`SQLITE_MUTEX_STATIC_MAIN`. `sqlite3_open()` reaches the read on a different
+connection mutex. The source does not yet establish whether callers are
+required to serialize registration with open. A source-backed model and API
+contract review are in progress; this is not yet a confirmed SQLite defect.
 
 A literal scan for mutex, B-tree, pager, WAL, VFS-lock, pthread, and atomic
 operation names found candidates in 86 files across `src/` and `ext/`. The
