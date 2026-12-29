@@ -55,10 +55,16 @@ engine yet. The complete SQLite engine remains C; the `.dg` models do not execut
 database files. A Danger runtime result belongs here after a compatible engine and the same SQL
 workload exist on both sides.
 
-## Native extension registry
+## Release benchmark requirements
 
-Run `bench/build-native.sh /tmp/sqlite-pair` then
-`python3 bench/compare-native.py /tmp/sqlite-pair`. Both builds use the same
+The paired native benchmark requires a fresh Danger release library from
+`--backend llvm`. The installed macOS CLI currently cannot emit this library.
+The build stops before timing if the artifact is unavailable. The runner
+checks hashes of all four binaries before using them.
+
+## Historical registry results with the rustc backend
+
+The earlier builds used the same
 amalgamation and cc -O2. Only the second enables SQLITE_DANGER and links the
 Danger static library built with the rustc backend.
 
