@@ -241,6 +241,15 @@ static void absFunc(sqlite3_context *context, int argc, sqlite3_value **argv){
 ** the number of bytes in haystack prior to the first occurrence of needle,
 ** or 0 if needle never occurs in haystack.
 */
+#ifdef SQLITE_DANGER
+extern int danger_instr_search(const u8 *zHaystack, int nHaystack, const u8 *zNeedle, int nNeedle, int isText);
+extern void danger_ascii_upper(char *dst, const char *src, int n);
+extern void danger_ascii_lower(char *dst, const char *src, int n);
+extern void danger_hex_encode(char *dst, const u8 *src, int n);
+extern void danger_trim_space(const u8 *zIn, u32 nIn, int flags, u32 *pOff, u32 *pLen);
+extern void danger_trim_charset(const u8 *zIn, u32 nIn, const u8 *zCharSet, int flags, u32 *pOff, u32 *pLen);
+#endif
+
 static void instrFunc(
   sqlite3_context *context,
   int argc,
@@ -284,6 +293,9 @@ static void instrFunc(
       isText = 1;
     }
     if( zNeedle==0 || (nHaystack && zHaystack==0) ) goto endInstrOOM;
+#ifdef SQLITE_DANGER
+    N = danger_instr_search(zHaystack, nHaystack, zNeedle, nNeedle, isText);
+#else
     firstChar = zNeedle[0];
     while( nNeedle<=nHaystack
        && (zHaystack[0]!=firstChar || memcmp(zHaystack, zNeedle, nNeedle)!=0)
@@ -295,6 +307,7 @@ static void instrFunc(
       }while( isText && (zHaystack[0]&0xc0)==0x80 );
     }
     if( nNeedle>nHaystack ) N = 0;
+#endif
   }
   sqlite3_result_int(context, N);
 endInstr:
@@ -595,9 +608,13 @@ static void upperFunc(sqlite3_context *context, int argc, sqlite3_value **argv){
   if( z2 ){
     z1 = contextMalloc(context, ((i64)n)+1);
     if( z1 ){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+      danger_ascii_upper(z1, z2, n);
+#else
       for(i=0; i<n; i++){
         z1[i] = (char)sqlite3Toupper(z2[i]);
       }
+#endif
       sqlite3_result_text(context, z1, n, sqlite3_free);
     }
   }
@@ -614,9 +631,13 @@ static void lowerFunc(sqlite3_context *context, int argc, sqlite3_value **argv){
   if( z2 ){
     z1 = contextMalloc(context, ((i64)n)+1);
     if( z1 ){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+      danger_ascii_lower(z1, z2, n);
+#else
       for(i=0; i<n; i++){
         z1[i] = sqlite3Tolower(z2[i]);
       }
+#endif
       sqlite3_result_text(context, z1, n, sqlite3_free);
     }
   }
@@ -1447,6 +1468,11 @@ static void hexFunc(
   assert( pBlob==sqlite3_value_blob(argv[0]) );  /* No encoding change */
   z = zHex = contextMalloc(context, ((i64)n)*2 + 1);
   if( zHex ){
+#ifdef SQLITE_DANGER
+    danger_hex_encode(zHex, pBlob, n);
+    sqlite3_result_text64(context, zHex, (u64)n*2,
+                          sqlite3_free, SQLITE_UTF8_ZT);
+#else
     for(i=0; i<n; i++, pBlob++){
       unsigned char c = *pBlob;
       *(z++) = hexdigits[(c>>4)&0xf];
@@ -1455,6 +1481,7 @@ static void hexFunc(
     *z = 0;
     sqlite3_result_text64(context, zHex, (u64)(z-zHex),
                           sqlite3_free, SQLITE_UTF8_ZT);
+#endif
   }
 }
 
@@ -1688,6 +1715,21 @@ static void trimFunc(
   if( zIn==0 ) return;
   nIn = (unsigned)sqlite3_value_bytes(argv[0]);
   assert( zIn==sqlite3_value_text(argv[0]) );
+#ifdef SQLITE_DANGER
+  flags = SQLITE_PTR_TO_INT(sqlite3_user_data(context));
+  {
+    u32 off = 0, len = nIn;
+    if( argc==1 ){
+      danger_trim_space(zIn, nIn, flags, &off, &len);
+    }else if( (zCharSet = sqlite3_value_text(argv[1]))==0 ){
+      return;
+    }else{
+      danger_trim_charset(zIn, nIn, zCharSet, flags, &off, &len);
+    }
+    sqlite3_result_text(context, (char*)(zIn + off), len, SQLITE_TRANSIENT);
+    return;
+  }
+#endif
   if( argc==1 ){
     static const unsigned lenOne[] = { 1 };
     static unsigned char * const azOne[] = { (u8*)" " };

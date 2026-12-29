@@ -263,7 +263,34 @@ static void datetimeError(DateTime *p){
 **
 ** Reference:  Meeus page 61
 */
+#ifdef SQLITE_DANGER
+extern int danger_date_days_of_month(int y, int m);
+extern int danger_date_compute_jd(
+  int y, int m, int d, int validYmd, int validHms, int rawS,
+  int *pH, int min, double s, int tz, i64 *pJd
+);
+extern int danger_date_compute_ymd(i64 iJd, int *pY, int *pM, int *pD);
+extern void danger_date_compute_hms(i64 iJd, int *pH, int *pM, double *pS);
+#endif
+
 static void computeJD(DateTime *p){
+#ifdef SQLITE_DANGER
+  if( p->validJD ) return;
+  if( danger_date_compute_jd(
+        p->Y, p->M, p->D, p->validYMD, p->validHMS, p->rawS,
+        &p->h, p->m, p->s, p->tz, &p->iJD) ){
+    datetimeError(p);
+    return;
+  }
+  p->validJD = 1;
+  if( p->validHMS && p->tz ){
+    p->validYMD = 0;
+    p->validHMS = 0;
+    p->tz = 0;
+    p->isUtc = 1;
+    p->isLocal = 0;
+  }
+#else
   int Y, M, D, A, B, X1, X2;
 
   if( p->validJD ) return;
@@ -305,12 +332,16 @@ static void computeJD(DateTime *p){
       p->isLocal = 0;
     }
   }
+#endif
 }
 
 /*
 ** Return the number of dates in a specific month.
 */
 static int daysOfMonth(int Y, int M){
+#ifdef SQLITE_DANGER
+  return danger_date_days_of_month(Y, M);
+#else
   if( (1<<M) & 0x15aa ){
     return 31;
   }else if( M!=2 ){
@@ -320,6 +351,7 @@ static int daysOfMonth(int Y, int M){
   }else{
     return 28;
   }
+#endif
 }
 
 /*
@@ -493,7 +525,6 @@ static int validJulianDay(sqlite3_int64 iJD){
 ** Compute the Year, Month, and Day from the julian day number.
 */
 static void computeYMD(DateTime *p){
-  int Z, alpha, A, B, C, D, E, X1;
   if( p->validYMD ) return;
   if( !p->validJD && p->validHMS ){
     /* Apply any timezone, or an hour of 24, to a time-only value */
@@ -503,10 +534,18 @@ static void computeYMD(DateTime *p){
     p->Y = 2000;
     p->M = 1;
     p->D = 1;
-  }else if( !validJulianDay(p->iJD) ){
-    datetimeError(p);
-    return;
   }else{
+#ifdef SQLITE_DANGER
+    if( danger_date_compute_ymd(p->iJD, &p->Y, &p->M, &p->D) ){
+      datetimeError(p);
+      return;
+    }
+#else
+    int Z, alpha, A, B, C, D, E, X1;
+    if( !validJulianDay(p->iJD) ){
+      datetimeError(p);
+      return;
+    }
     Z = (int)((p->iJD + 43200000)/86400000);
     alpha = (int)((Z + 32044.75)/36524.25) - 52;
     A = Z + 1 + alpha - ((alpha+100)/4) + 25;
@@ -518,6 +557,7 @@ static void computeYMD(DateTime *p){
     p->D = B - D - X1;
     p->M = E<14 ? E-1 : E-13;
     p->Y = p->M>2 ? C - 4716 : C - 4715;
+#endif
   }
   p->validYMD = 1;
 }
@@ -526,14 +566,20 @@ static void computeYMD(DateTime *p){
 ** Compute the Hour, Minute, and Seconds from the julian day number.
 */
 static void computeHMS(DateTime *p){
-  int day_ms, day_min; /* milliseconds, minutes into the day */
   if( p->validHMS ) return;
   computeJD(p);
-  day_ms = (int)((p->iJD + 43200000) % 86400000);
-  p->s = (day_ms % 60000)/1000.0;
-  day_min = day_ms/60000;
-  p->m = day_min % 60;
-  p->h = day_min / 60;
+#ifdef SQLITE_DANGER
+  danger_date_compute_hms(p->iJD, &p->h, &p->m, &p->s);
+#else
+  {
+    int day_ms, day_min; /* milliseconds, minutes into the day */
+    day_ms = (int)((p->iJD + 43200000) % 86400000);
+    p->s = (day_ms % 60000)/1000.0;
+    day_min = day_ms/60000;
+    p->m = day_min % 60;
+    p->h = day_min / 60;
+  }
+#endif
   p->rawS = 0;
   p->validHMS = 1;
 }

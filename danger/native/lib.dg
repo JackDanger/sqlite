@@ -3909,3 +3909,559 @@ pub unsafe extern "C" fn danger_record_compare_with_skip(
     *eq_seen = 1;
     default_rc as i32
 }
+
+// =========================================================================
+// Wave 6: vdbemem numeric helpers, sqlite3MemCompare, SQL scalar functions,
+//         JSONB payload/int parsing, Date/Time Julian calendar math
+// =========================================================================
+
+unsafe extern "C" {
+    fn danger_vdbe_mem_cmp_str_coll(
+        p_mem1: *const c_void,
+        p_mem2: *const c_void,
+        p_coll: *const c_void,
+    ) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_real_same_as_int(r1: f64, i: i64) -> i32 {
+    if r1 == 0.0 {
+        return 1;
+    }
+    let r2 = i as f64;
+    if r1.to_bits() == r2.to_bits() && i >= -2251799813685248i64 && i < 2251799813685248i64 {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_real_to_i64(r: f64) -> i64 {
+    if r < -9223372036854774784.0 {
+        return i64::MIN;
+    }
+    if r > 9223372036854774784.0 {
+        return i64::MAX;
+    }
+    r as i64
+}
+
+#[inline(always)]
+unsafe fn blob_compare_prefix(p1: *const MemPrefix, p2: *const MemPrefix) -> i32 {
+    let mut n1 = (*p1).n;
+    let mut n2 = (*p2).n;
+    let f1 = (*p1).flags;
+    let f2 = (*p2).flags;
+    if ((f1 | f2) & MEM_ZERO) != 0 {
+        if (f1 & f2 & MEM_ZERO) != 0 {
+            return (n1 + ((*p1).u as i32)) - (n2 + ((*p2).u as i32));
+        }
+        if (f1 & MEM_ZERO) != 0 {
+            n1 += (*p1).u as i32;
+            if !is_all_zero_bytes((*p2).z, n2 as usize) {
+                return -1;
+            }
+            return n1 - n2;
+        }
+        n2 += (*p2).u as i32;
+        if !is_all_zero_bytes((*p1).z, n1 as usize) {
+            return 1;
+        }
+        return n1 - n2;
+    }
+    let n_cmp = if n1 > n2 { n2 } else { n1 };
+    let c = memcmp_bytes((*p1).z, (*p2).z, n_cmp as usize);
+    if c != 0 {
+        return c;
+    }
+    n1 - n2
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_mem_compare(
+    p_mem1: *const MemPrefix,
+    p_mem2: *const MemPrefix,
+    p_coll: *const c_void,
+) -> i32 {
+    const MEM_INT_REAL: u16 = 0x0020;
+    let f1 = (*p_mem1).flags;
+    let f2 = (*p_mem2).flags;
+    let combined = f1 | f2;
+
+    if (combined & MEM_NULL) != 0 {
+        return ((f2 & MEM_NULL) as i32) - ((f1 & MEM_NULL) as i32);
+    }
+
+    if (combined & (MEM_INT | MEM_REAL | MEM_INT_REAL)) != 0 {
+        if (f1 & f2 & (MEM_INT | MEM_INT_REAL)) != 0 {
+            let i1 = (*p_mem1).u;
+            let i2 = (*p_mem2).u;
+            if i1 < i2 { return -1; }
+            if i1 > i2 { return 1; }
+            return 0;
+        }
+        if (f1 & f2 & MEM_REAL) != 0 {
+            let r1 = f64::from_bits((*p_mem1).u as u64);
+            let r2 = f64::from_bits((*p_mem2).u as u64);
+            if r1 < r2 { return -1; }
+            if r1 > r2 { return 1; }
+            return 0;
+        }
+        if (f1 & (MEM_INT | MEM_INT_REAL)) != 0 {
+            if (f2 & MEM_REAL) != 0 {
+                return danger_int_float_compare((*p_mem1).u, f64::from_bits((*p_mem2).u as u64));
+            } else if (f2 & (MEM_INT | MEM_INT_REAL)) != 0 {
+                let i1 = (*p_mem1).u;
+                let i2 = (*p_mem2).u;
+                if i1 < i2 { return -1; }
+                if i1 > i2 { return 1; }
+                return 0;
+            } else {
+                return -1;
+            }
+        }
+        if (f1 & MEM_REAL) != 0 {
+            if (f2 & (MEM_INT | MEM_INT_REAL)) != 0 {
+                return -danger_int_float_compare((*p_mem2).u, f64::from_bits((*p_mem1).u as u64));
+            } else {
+                return -1;
+            }
+        }
+        return 1;
+    }
+
+    if (combined & MEM_STR) != 0 {
+        if (f1 & MEM_STR) == 0 {
+            return 1;
+        }
+        if (f2 & MEM_STR) == 0 {
+            return -1;
+        }
+        if !p_coll.is_null() {
+            return danger_vdbe_mem_cmp_str_coll(
+                p_mem1 as *const c_void,
+                p_mem2 as *const c_void,
+                p_coll,
+            );
+        }
+    }
+
+    blob_compare_prefix(p_mem1, p_mem2)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_instr_search(
+    mut z_haystack: *const u8,
+    mut n_haystack: i32,
+    z_needle: *const u8,
+    n_needle: i32,
+    is_text: i32,
+) -> i32 {
+    let mut n = 1i32;
+    let first = *z_needle;
+    while n_needle <= n_haystack {
+        if *z_haystack == first && memcmp_bytes(z_haystack, z_needle, n_needle as usize) == 0 {
+            return n;
+        }
+        n += 1;
+        loop {
+            n_haystack -= 1;
+            z_haystack = z_haystack.add(1);
+            if is_text == 0 || (*z_haystack & 0xc0) != 0x80 {
+                break;
+            }
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_ascii_upper(dst: *mut u8, src: *const u8, n: i32) {
+    let mut i = 0usize;
+    let len = n as usize;
+    let ctype = CTYPE_MAP.as_ptr();
+    while i < len {
+        let c = *src.add(i);
+        *dst.add(i) = c & !(*ctype.add(c as usize) & 0x20);
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_ascii_lower(dst: *mut u8, src: *const u8, n: i32) {
+    let mut i = 0usize;
+    let len = n as usize;
+    let tbl = UPPER_TO_LOWER.as_ptr();
+    while i < len {
+        *dst.add(i) = *tbl.add(*src.add(i) as usize);
+        i += 1;
+    }
+}
+
+const HEX_DIGITS: [u8; 16] = *b"0123456789ABCDEF";
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_hex_encode(dst: *mut u8, src: *const u8, n: i32) {
+    let mut i = 0usize;
+    let len = n as usize;
+    let hex = HEX_DIGITS.as_ptr();
+    let mut out = dst;
+    while i < len {
+        let c = *src.add(i);
+        *out = *hex.add(((c >> 4) & 0x0f) as usize);
+        *out.add(1) = *hex.add((c & 0x0f) as usize);
+        out = out.add(2);
+        i += 1;
+    }
+    *out = 0;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_trim_space(
+    z_in: *const u8,
+    n_in: u32,
+    flags: i32,
+    out_off: *mut u32,
+    out_len: *mut u32,
+) {
+    let mut off = 0u32;
+    let mut len = n_in;
+    if (flags & 1) != 0 {
+        while len > 0 && *z_in.add(off as usize) == b' ' {
+            off += 1;
+            len -= 1;
+        }
+    }
+    if (flags & 2) != 0 {
+        while len > 0 && *z_in.add((off + len - 1) as usize) == b' ' {
+            len -= 1;
+        }
+    }
+    *out_off = off;
+    *out_len = len;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_trim_charset(
+    z_in: *const u8,
+    n_in: u32,
+    z_charset: *const u8,
+    flags: i32,
+    out_off: *mut u32,
+    out_len: *mut u32,
+) {
+    let mut off = 0u32;
+    let mut len = n_in;
+    if *z_charset == 0 {
+        *out_off = 0;
+        *out_len = n_in;
+        return;
+    }
+    if (flags & 1) != 0 {
+        while len > 0 {
+            let cur = z_in.add(off as usize);
+            let mut cs = z_charset;
+            let mut matched = 0u32;
+            while *cs != 0 {
+                let start = cs;
+                let b = *cs;
+                cs = cs.add(1);
+                if b >= 0xc0 {
+                    while (*cs & 0xc0) == 0x80 {
+                        cs = cs.add(1);
+                    }
+                }
+                let clen = (cs as usize - start as usize) as u32;
+                if clen <= len && memcmp_bytes(cur, start, clen as usize) == 0 {
+                    matched = clen;
+                    break;
+                }
+            }
+            if matched == 0 {
+                break;
+            }
+            off += matched;
+            len -= matched;
+        }
+    }
+    if (flags & 2) != 0 {
+        while len > 0 {
+            let mut cs = z_charset;
+            let mut matched = 0u32;
+            while *cs != 0 {
+                let start = cs;
+                let b = *cs;
+                cs = cs.add(1);
+                if b >= 0xc0 {
+                    while (*cs & 0xc0) == 0x80 {
+                        cs = cs.add(1);
+                    }
+                }
+                let clen = (cs as usize - start as usize) as u32;
+                if clen <= len
+                    && memcmp_bytes(z_in.add((off + len - clen) as usize), start, clen as usize) == 0
+                {
+                    matched = clen;
+                    break;
+                }
+            }
+            if matched == 0 {
+                break;
+            }
+            len -= matched;
+        }
+    }
+    *out_off = off;
+    *out_len = len;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_jsonb_payload_size(
+    a_blob: *const u8,
+    n_blob: u32,
+    delta: i64,
+    i: u32,
+    p_sz: *mut u32,
+) -> u32 {
+    if i >= n_blob {
+        *p_sz = 0;
+        return 0;
+    }
+    let idx = i as usize;
+    let x = (*a_blob.add(idx)) >> 4;
+    let sz: u32;
+    let n: u32;
+    if x <= 11 {
+        sz = x as u32;
+        n = 1;
+    } else if x == 12 {
+        if i + 1 >= n_blob {
+            *p_sz = 0;
+            return 0;
+        }
+        sz = *a_blob.add(idx + 1) as u32;
+        n = 2;
+    } else if x == 13 {
+        if i + 2 >= n_blob {
+            *p_sz = 0;
+            return 0;
+        }
+        sz = ((*a_blob.add(idx + 1) as u32) << 8) + (*a_blob.add(idx + 2) as u32);
+        n = 3;
+    } else if x == 14 {
+        if i + 4 >= n_blob {
+            *p_sz = 0;
+            return 0;
+        }
+        sz = ((*a_blob.add(idx + 1) as u32) << 24)
+            + ((*a_blob.add(idx + 2) as u32) << 16)
+            + ((*a_blob.add(idx + 3) as u32) << 8)
+            + (*a_blob.add(idx + 4) as u32);
+        n = 5;
+    } else {
+        if i + 8 >= n_blob
+            || *a_blob.add(idx + 1) != 0
+            || *a_blob.add(idx + 2) != 0
+            || *a_blob.add(idx + 3) != 0
+            || *a_blob.add(idx + 4) != 0
+        {
+            *p_sz = 0;
+            return 0;
+        }
+        sz = ((*a_blob.add(idx + 5) as u32) << 24)
+            + ((*a_blob.add(idx + 6) as u32) << 16)
+            + ((*a_blob.add(idx + 7) as u32) << 8)
+            + (*a_blob.add(idx + 8) as u32);
+        n = 9;
+    }
+    let end = (i as i64) + (sz as i64) + (n as i64);
+    let nb = n_blob as i64;
+    if end > nb && end > nb - delta {
+        *p_sz = 0;
+        return 0;
+    }
+    *p_sz = sz;
+    n
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_json_convert_integer(
+    z_in: *const u8,
+    sz: u32,
+    p_i: *mut i64,
+    p_r: *mut f64,
+) -> i32 {
+    if sz == 0 {
+        return 2;
+    }
+    let mut k = 0u32;
+    let mut b_neg = false;
+    let b0 = *z_in;
+    if b0 == b'-' {
+        b_neg = true;
+        k = 1;
+    } else if b0 == b'+' {
+        k = 1;
+    }
+    let mut u = 0u64;
+    let mut r_overflow = 1.0f64;
+    if k + 2 < sz
+        && *z_in.add(k as usize) == b'0'
+        && (*z_in.add((k + 1) as usize) == b'x' || *z_in.add((k + 1) as usize) == b'X')
+    {
+        k += 2;
+        loop {
+            let c = *z_in.add(k as usize);
+            if !ctype_isxdigit(c) {
+                return 2;
+            }
+            if (u >> 60) != 0 {
+                r_overflow *= 16.0;
+            } else {
+                let d = if c <= b'9' {
+                    (c - b'0') as u64
+                } else {
+                    ((c & 0x0f) + 9) as u64
+                };
+                u = (u << 4) + d;
+            }
+            k += 1;
+            if k >= sz {
+                break;
+            }
+        }
+    } else if k >= sz {
+        return 2;
+    } else {
+        loop {
+            let c = *z_in.add(k as usize);
+            if c < b'0' || c > b'9' {
+                return 2;
+            }
+            if (u >> 60) != 0 {
+                r_overflow *= 10.0;
+            } else {
+                u = u * 10 + ((c - b'0') as u64);
+            }
+            k += 1;
+            if k >= sz {
+                break;
+            }
+        }
+    }
+    if r_overflow > 1.0
+        || (u > 0x7fff_ffff_ffff_ffffu64 && (!b_neg || u > 0x8000_0000_0000_0000u64))
+    {
+        let r = r_overflow * (u as f64);
+        *p_r = if b_neg { -r } else { r };
+        1
+    } else {
+        let val = u as i64;
+        *p_i = if b_neg && u != 0x8000_0000_0000_0000u64 {
+            -val
+        } else {
+            val
+        };
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_date_days_of_month(y: i32, m: i32) -> i32 {
+    if m >= 0 && m < 32 && ((1u32 << (m as u32)) & 0x15aa) != 0 {
+        31
+    } else if m != 2 {
+        30
+    } else if (y % 4) == 0 && ((y % 100) != 0 || (y % 400) == 0) {
+        29
+    } else {
+        28
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_date_compute_jd(
+    mut y: i32,
+    mut m: i32,
+    mut d: i32,
+    valid_ymd: i32,
+    valid_hms: i32,
+    raw_s: i32,
+    h: *mut i32,
+    min: i32,
+    s: f64,
+    tz: i32,
+    out_jd: *mut i64,
+) -> i32 {
+    if valid_ymd == 0 {
+        y = 2000;
+        m = 1;
+        d = 1;
+        if valid_hms != 0 && *h == 24 {
+            *h = 0;
+            d = 2;
+        }
+    }
+    if y < -4713 || y > 9999 || raw_s != 0 {
+        return 1;
+    }
+    if m <= 2 {
+        y -= 1;
+        m += 12;
+    }
+    let a = (y + 4800) / 100;
+    let b = 38 - a + (a / 4);
+    let x1 = 36525 * (y + 4716) / 100;
+    let x2 = 306001 * (m + 1) / 10000;
+    let mut i_jd = (((x1 + x2 + d + b) as f64 - 1524.5) * 86400000.0) as i64;
+    if valid_hms != 0 {
+        i_jd += ((*h as i64) * 3600000) + ((min as i64) * 60000) + ((s * 1000.0 + 0.5) as i64);
+        if tz != 0 {
+            i_jd -= (tz as i64) * 60000;
+        }
+    }
+    *out_jd = i_jd;
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_date_compute_ymd(
+    i_jd: i64,
+    out_y: *mut i32,
+    out_m: *mut i32,
+    out_d: *mut i32,
+) -> i32 {
+    if i_jd < 0 || i_jd > 464269060799999i64 {
+        return 1;
+    }
+    let z = ((i_jd + 43200000) / 86400000) as i32;
+    let alpha = (((z as f64) + 32044.75) / 36524.25) as i32 - 52;
+    let a = z + 1 + alpha - ((alpha + 100) / 4) + 25;
+    let b = a + 1524;
+    let c = (((b as f64) - 122.1) / 365.25) as i32;
+    let d = (36525 * (c & 32767)) / 100;
+    let e = (((b - d) as f64) / 30.6001) as i32;
+    let x1 = (30.6001 * (e as f64)) as i32;
+    let day = b - d - x1;
+    let mon = if e < 14 { e - 1 } else { e - 13 };
+    let yr = if mon > 2 { c - 4716 } else { c - 4715 };
+    *out_y = yr;
+    *out_m = mon;
+    *out_d = day;
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_date_compute_hms(
+    i_jd: i64,
+    out_h: *mut i32,
+    out_m: *mut i32,
+    out_s: *mut f64,
+) {
+    let day_ms = ((i_jd + 43200000) % 86400000) as i32;
+    *out_s = ((day_ms % 60000) as f64) / 1000.0;
+    let day_min = day_ms / 60000;
+    *out_m = day_min % 60;
+    *out_h = day_min / 60;
+}

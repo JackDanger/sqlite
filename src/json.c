@@ -2285,11 +2285,19 @@ static u32 jsonbPayloadSizeWide(
 ** payload size in to *pSz.  It returns the offset from i to the
 ** beginning of the payload.  Return 0 on error.
 */
+#ifdef SQLITE_DANGER
+extern u32 danger_jsonb_payload_size(const u8 *aBlob, u32 nBlob, i64 delta, u32 i, u32 *pSz);
+extern int danger_json_convert_integer(const char *zIn, u32 sz, i64 *pI, double *pR);
+#endif
+
 static u32 jsonbPayloadSize(
   const JsonParse *pParse,   /* JSON parsing context */
   u32 i,                     /* Index of the node type-code */
   u32 *pSz                   /* Write payload size here */
 ){
+#ifdef SQLITE_DANGER
+  return danger_jsonb_payload_size(pParse->aBlob, pParse->nBlob, pParse->delta, i, pSz);
+#else
   u8 x;
   u32 sz;
   u32 n;
@@ -2317,6 +2325,7 @@ static u32 jsonbPayloadSize(
   }
   *pSz = sz;
   return n;
+#endif
 }
 
 #if SQLITE_USES_INLINE
@@ -2447,6 +2456,9 @@ static SQLITE_INLINE u32 jsonbPayloadSizeSemiInline(
 **     2     Syntax error
 */
 static int jsonConvertInteger(const char *zIn, u32 sz, i64 *pI, double *pR){
+#ifdef SQLITE_DANGER
+  return danger_json_convert_integer(zIn, sz, pI, pR);
+#else
   u32 k = 0;
   int bNeg = 0;
   sqlite3_uint64 u = 0;
@@ -2495,6 +2507,7 @@ static int jsonConvertInteger(const char *zIn, u32 sz, i64 *pI, double *pR){
     if( bNeg && u!=0x8000000000000000ULL ) *pI = -*pI;
     return 0;
   }
+#endif
 }
 
 /*

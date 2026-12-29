@@ -4722,7 +4722,18 @@ int sqlite3IntFloatCompare(i64 i, double r){
 **
 ** Two NULL values are considered equal by this function.
 */
+#ifdef SQLITE_DANGER
+extern int danger_mem_compare(const Mem *pMem1, const Mem *pMem2, const CollSeq *pColl);
+int danger_vdbe_mem_cmp_str_coll(const void *pMem1, const void *pMem2, const void *pColl){
+  return vdbeCompareMemString((const Mem*)pMem1, (const Mem*)pMem2, (const CollSeq*)pColl, 0);
+}
+#endif
+
 int sqlite3MemCompare(const Mem *pMem1, const Mem *pMem2, const CollSeq *pColl){
+#ifdef SQLITE_DANGER
+  assert( !sqlite3VdbeMemIsRowSet(pMem1) && !sqlite3VdbeMemIsRowSet(pMem2) );
+  return danger_mem_compare(pMem1, pMem2, pColl);
+#else
   int f1, f2;
   int combined_flags;
 
@@ -4811,6 +4822,7 @@ int sqlite3MemCompare(const Mem *pMem1, const Mem *pMem2, const CollSeq *pColl){
 
   /* Both values must be blobs.  Compare using memcmp().  */
   return sqlite3BlobCompare(pMem1, pMem2);
+#endif
 }
 
 

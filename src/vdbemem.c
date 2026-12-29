@@ -897,11 +897,20 @@ int sqlite3VdbeMemRealify(Mem *pMem){
 ** comparison of "r1==(double)i" you sometimes get an answer of false even
 ** though the r1 and (double)i values are bit-for-bit the same.
 */
+#ifdef SQLITE_DANGER
+extern int danger_real_same_as_int(double r1, i64 i);
+extern i64 danger_real_to_i64(double r);
+#endif
+
 int sqlite3RealSameAsInt(double r1, sqlite3_int64 i){
+#ifdef SQLITE_DANGER
+  return danger_real_same_as_int(r1, i);
+#else
   double r2 = (double)i;
   return r1==0.0
       || (memcmp(&r1, &r2, sizeof(r1))==0
           && i >= -2251799813685248LL && i < 2251799813685248LL);
+#endif
 }
 
 /* Convert a floating point value to its closest integer.  Do so in
@@ -909,9 +918,13 @@ int sqlite3RealSameAsInt(double r1, sqlite3_int64 i){
 ** from UBSAN.
 */
 i64 sqlite3RealToI64(double r){
+#ifdef SQLITE_DANGER
+  return danger_real_to_i64(r);
+#else
   if( r<-9223372036854774784.0 ) return SMALLEST_INT64;
   if( r>+9223372036854774784.0 ) return LARGEST_INT64;
   return (i64)r;
+#endif
 }
 
 /*
