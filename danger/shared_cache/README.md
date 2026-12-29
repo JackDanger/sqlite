@@ -26,3 +26,25 @@ SQLITE_LOCKED return/retry behavior. It does not model the full shared-cache
 implementation.
 
 Upstream source revision: `eb562fa8a74a3ab103dba49b5c0f923dc00ee350`.
+
+## Native shared-cache path
+
+When SQLITE_DANGER is enabled on arm64 macOS, the B-tree code calls
+`danger_conflict`, `danger_acquire`, `danger_release` and `danger_downgrade`
+in [lib.dg](../native/lib.dg) with the shared B-tree mutex held. SQLite
+retains exclusive-writer admission, pending flags, connection notifications,
+allocation and the decision to skip a read lock. Danger walks the actual
+BtLock list, retains the strongest lock on repeat requests, and unlinks
+the embedded schema record without freeing it. The build asserts the
+expected field offsets and lock constants.
+
+The two-reader, one-writer model passed check, eight test expectations
+and a strong audit with 16 mutations closed. With Z3 5.5.0 the standalone
+proof remains conditional on arithmetic overflow. The combined check
+with `--prove` settled ten obligations for the model. Neither result
+proves pointer safety or the C calling convention.
+
+[shared.c](../../bench/shared.c) interleaves two connections in one thread.
+It checks read sharing, independent tables, rejected upgrades, retry after
+reader commit, retention of a write lock after a read, read-uncommitted
+behavior and the final row value. It does not measure parallel throughput.

@@ -113,3 +113,73 @@ pub unsafe extern "C" fn danger_status_snapshot(
     if reset != 0 { *peak = *now; }
     danger_sqlite_leave(mutex);
 }
+
+// Mirrors BtLock. The caller holds the BtShared mutex throughout traversal,
+// allocation, and publication. Page 1 belongs to the Btree itself.
+#[repr(C)]
+pub struct TableLock {
+    owner: *mut c_void,
+    page: u32,
+    mode: u8,
+    next: *mut TableLock,
+}
+
+unsafe extern "C" {
+    fn danger_new_lock() -> *mut TableLock;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_conflict(
+    mut node: *mut TableLock, owner: *mut c_void, page: u32, mode: u32,
+) -> *mut TableLock {
+    while !node.is_null() {
+        if (*node).owner != owner && (*node).page == page
+            && (mode == 2 || (*node).mode == 2) {
+            break;
+        }
+        node = (*node).next;
+    }
+    node
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_acquire(
+    head: *mut *mut TableLock, owner: *mut c_void, page: u32, mode: u32,
+) -> i32 {
+    let mut node = *head;
+    while !node.is_null() {
+        if (*node).page == page && (*node).owner == owner { break; }
+        node = (*node).next;
+    }
+    if node.is_null() {
+        node = danger_new_lock();
+        if node.is_null() { return 0; }
+        (*node).page = page;
+        (*node).owner = owner;
+        (*node).next = *head;
+        *head = node;
+    }
+    if mode > (*node).mode as u32 { (*node).mode = mode as u8; }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_release(mut link: *mut *mut TableLock, owner: *mut c_void) {
+    while !(*link).is_null() {
+        let node = *link;
+        if (*node).owner == owner {
+            *link = (*node).next;
+            if (*node).page != 1 { danger_sqlite_free(node.cast()); }
+        } else {
+            link = &raw mut (*node).next;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_downgrade(mut node: *mut TableLock) {
+    while !node.is_null() {
+        (*node).mode = 1;
+        node = (*node).next;
+    }
+}

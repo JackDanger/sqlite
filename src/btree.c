@@ -330,6 +330,19 @@ static int hasReadConflicts(Btree *pBtree, Pgno iRoot){
 }
 #endif    /* #ifdef SQLITE_DEBUG */
 
+#ifdef SQLITE_DANGER
+#include <stddef.h>
+_Static_assert(sizeof(BtLock)==24 && offsetof(BtLock,pBtree)==0
+    && offsetof(BtLock,iTable)==8 && offsetof(BtLock,eLock)==12
+    && offsetof(BtLock,pNext)==16 && READ_LOCK==1 && WRITE_LOCK==2,
+    "Danger requires the 64-bit BtLock layout");
+BtLock *danger_new_lock(void){ return sqlite3MallocZero(sizeof(BtLock)); }
+extern BtLock *danger_conflict(BtLock*, Btree*, u32, u32);
+extern int danger_acquire(BtLock**, Btree*, u32, u32);
+extern void danger_release(BtLock**, Btree*);
+extern void danger_downgrade(BtLock*);
+#endif
+
 /*
 ** Query to see if Btree handle p may obtain a lock of type eLock
 ** (READ_LOCK or WRITE_LOCK) on the table with root-page iTab. Return
@@ -365,6 +378,10 @@ static int querySharedCacheTableLock(Btree *p, Pgno iTab, u8 eLock){
     return SQLITE_LOCKED_SHAREDCACHE;
   }
 
+#ifdef SQLITE_DANGER
+  pIter = danger_conflict(pBt->pLock, p, iTab, eLock);
+  if( pIter ){
+#else
   for(pIter=pBt->pLock; pIter; pIter=pIter->pNext){
     /* The condition (pIter->eLock!=eLock) in the following if(...)
     ** statement is a simplification of:
@@ -378,13 +395,16 @@ static int querySharedCacheTableLock(Btree *p, Pgno iTab, u8 eLock){
     assert( pIter->eLock==READ_LOCK || pIter->eLock==WRITE_LOCK );
     assert( eLock==READ_LOCK || pIter->pBtree==p || pIter->eLock==READ_LOCK);
     if( pIter->pBtree!=p && pIter->iTable==iTab && pIter->eLock!=eLock ){
+#endif
       sqlite3ConnectionBlocked(p->db, pIter->pBtree->db);
       if( eLock==WRITE_LOCK ){
         assert( p==pBt->pWriter );
         pBt->btsFlags |= BTS_PENDING;
       }
       return SQLITE_LOCKED_SHAREDCACHE;
+#ifndef SQLITE_DANGER
     }
+#endif
   }
   return SQLITE_OK;
 }
@@ -410,8 +430,10 @@ static int querySharedCacheTableLock(Btree *p, Pgno iTab, u8 eLock){
 */
 static int setSharedCacheTableLock(Btree *p, Pgno iTable, u8 eLock){
   BtShared *pBt = p->pBt;
+#ifndef SQLITE_DANGER
   BtLock *pLock = 0;
   BtLock *pIter;
+#endif
 
   SHARED_LOCK_TRACE(pBt,"setLock", iTable, eLock);
 
@@ -430,6 +452,11 @@ static int setSharedCacheTableLock(Btree *p, Pgno iTable, u8 eLock){
   assert( p->sharable );
   assert( SQLITE_OK==querySharedCacheTableLock(p, iTable, eLock) );
 
+#ifdef SQLITE_DANGER
+  if( !danger_acquire(&pBt->pLock, p, iTable, eLock) ){
+    return SQLITE_NOMEM_BKPT;
+  }
+#else
   /* First search the list for an existing lock on this table. */
   for(pIter=pBt->pLock; pIter; pIter=pIter->pNext){
     if( pIter->iTable==iTable && pIter->pBtree==p ){
@@ -461,6 +488,7 @@ static int setSharedCacheTableLock(Btree *p, Pgno iTable, u8 eLock){
     pLock->eLock = eLock;
   }
 
+#endif
   return SQLITE_OK;
 }
 #endif /* !SQLITE_OMIT_SHARED_CACHE */
@@ -484,6 +512,9 @@ static void clearAllSharedCacheTableLocks(Btree *p){
 
   SHARED_LOCK_TRACE(pBt, "clearAllLocks", 0, 0);
 
+#ifdef SQLITE_DANGER
+  danger_release(ppIter, p);
+#else
   while( *ppIter ){
     BtLock *pLock = *ppIter;
     assert( (pBt->btsFlags & BTS_EXCLUSIVE)==0 || pBt->pWriter==pLock->pBtree );
@@ -499,6 +530,7 @@ static void clearAllSharedCacheTableLocks(Btree *p){
     }
   }
 
+#endif
   assert( (pBt->btsFlags & BTS_PENDING)==0 || pBt->pWriter );
   if( pBt->pWriter==p ){
     pBt->pWriter = 0;
@@ -526,13 +558,19 @@ static void downgradeAllSharedCacheTableLocks(Btree *p){
   SHARED_LOCK_TRACE(pBt, "downgradeLocks", 0, 0);
 
   if( pBt->pWriter==p ){
+#ifndef SQLITE_DANGER
     BtLock *pLock;
+#endif
     pBt->pWriter = 0;
     pBt->btsFlags &= ~(BTS_EXCLUSIVE|BTS_PENDING);
+#ifdef SQLITE_DANGER
+    danger_downgrade(pBt->pLock);
+#else
     for(pLock=pBt->pLock; pLock; pLock=pLock->pNext){
       assert( pLock->eLock==READ_LOCK || pLock->pBtree==p );
       pLock->eLock = READ_LOCK;
     }
+#endif
   }
 }
 

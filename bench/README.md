@@ -130,3 +130,20 @@ status binaries for 24 rounds. Median times were 33.31 ms for upstream
 with LTO, 35.30 ms for Danger with ordinary LTO and 33.59 ms with explicit
 inlining. The latter eliminated all four separate status symbols.
 The experiment covers only this workload.
+
+## Shared-cache integration with LTO
+
+With the registry, status and shared-cache paths enabled, eight alternating
+pairs on M1 Pro using SQLITE_DANGER_LTO=1 yielded median wall times in ms.
+
+| Workload | Original C | Danger MIR through LLVM |
+|---|---:|---:|
+| 10,000 shared-cache conflict and retry cycles | 82.0 | 81.8 |
+| Status | 33.3 | 33.2 |
+| Opens | 338.5 | 337.4 |
+| Opens with registry changes | 342.4 | 343.8 |
+| speedtest1 main | 399.1 | 400.9 |
+
+The first Danger shared-cache run took 208 ms and is included. The remaining
+seven ranged from 80.6 to 82.3 ms. Both builds returned the expected lock
+errors and final value. All five pairs of sample ranges overlap.

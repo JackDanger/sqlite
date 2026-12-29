@@ -7,7 +7,7 @@ variant ignore_conflicts;
 variant no_writer_release;
 variant read_uncommitted;
 
-shared cache: Mutex<Cache> = Cache::default();
+shared cache: Mutex<Cache> = Cache { readers: 0, writer: false, writes: 0, denials: 0 };
 aux conflicting_access: bool = false;
 
 struct Cache {
@@ -15,12 +15,6 @@ struct Cache {
     writer: bool,
     writes: u8,
     denials: u8,
-}
-
-impl Default for Cache {
-    fn default() -> Cache {
-        Cache { readers: 0, writer: false, writes: 0, denials: 0 }
-    }
 }
 
 proc Reader[i in 0..2] {

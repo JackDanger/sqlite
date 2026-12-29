@@ -15,7 +15,7 @@ for c in core os access heap global alloc std; do
 done
 # --lib roots zero-argument functions. Reference each export for reachability.
 cp danger/native/lib.dg "$out/registry.rs"
-echo 'pub fn exports() -> usize { danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
+echo 'pub fn exports() -> usize { danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
 "$t/bin/rattle" mir --crate-name registry --no-debug-assertions registry --library-crates core,os,access,heap,global,alloc,std "${args[@]}" --output "$out/registry.rtm" "$out/registry.rs"
 "$emit" emit --hosted --lib --crate registry --target aarch64 --output "$out/registry.ll" "${mir[@]}" "$out/registry.rtm"
 # Publish only scalar/pointer C signatures. Keep all implementation helpers internal.
@@ -24,6 +24,9 @@ import os, pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
 for name, result, params in [
+    ('conflict','ptr',['ptr','ptr','i32','i32']),
+    ('acquire','i32',['ptr','ptr','i32','i32']),
+    ('release','void',['ptr','ptr']), ('downgrade','void',['ptr']),
     ('status_up','void',['ptr','ptr','i32']),
     ('status_down','void',['ptr','i32']), ('status_peak','void',['ptr','i32']),
     ('status_snapshot','void',['ptr']*5+['i32']),

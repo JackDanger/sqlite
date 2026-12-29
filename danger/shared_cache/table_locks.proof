@@ -1,0 +1,46 @@
+// Helper facts for table_locks.dg, written by `danger prove table_locks.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof no_reader_overlaps_writer {
+}
+
+proof writer_is_exclusive {
+    given overflow;
+}
+
+proof completed_writer_releases_lock {
+    fact cache.writes == 0 || cache.denials < cache.writes;
+    fact !(Writer.at("lock state = cache", 1) || Writer.at("start")) || cache.denials == cache.writes;
+    fact !cache.writer || Writer.admitted;
+    fact !Writer.admitted || cache.writes >= 1;
+}
+
+proof completed_writer_accounted {
+    fact cache.denials <= 1;
+    fact cache.writes <= 1;
+    fact cache.writes == 0 || cache.denials < cache.writes;
+    fact !Writer.at("lock state = cache", 2) || cache.denials < cache.writes;
+    fact !(Writer.at("lock state = cache", 1) || Writer.at("start")) || cache.denials == cache.writes;
+    fact !Writer.at("after `lock state = cache`") || cache.denials != cache.writes;
+    fact !Writer.admitted || cache.writes >= 1;
+}
+
+proof no_denial_without_reader_locks {
+    fact cache.writes <= 1;
+    fact cache.writes == 0 || cache.denials < cache.writes;
+    fact !Writer.at("lock state = cache", 2) || cache.denials < cache.writes;
+    fact !(Writer.at("lock state = cache", 1) || Writer.at("start")) || cache.denials == cache.writes;
+    fact !cache.writer || Writer.admitted;
+    fact !Writer.admitted || cache.writes >= 1;
+    fact !(Reader[0].at("start") && Reader[1].at("start")) || cache.readers == 0;
+    fact forall a in 0..2 { forall b in 0..2 { a == b || !(Reader[a].at("lock state = cache", 1) && Reader[b].at("start")) || cache.readers == 0 } };
+    fact forall a in 0..2 { forall b in 0..2 { a == b || !(Reader[a].at("start") && Reader[b].at("lock state = cache", 1)) || cache.denials == 0 } };
+    fact !(Reader[0].at("start") && Reader[1].at("start")) || cache.denials == 0;
+    fact forall a in 0..2 { !Reader[a].at("lock state = cache", 2) || Reader[a].counted };
+    fact forall a in 0..2 { !Reader[a].at("lock state = cache", 1) || !Reader[a].admitted };
+    fact forall a in 0..2 { !Reader[a].done() || Reader[a].counted || cache.denials == 0 };
+    fact !(Reader[0].at("start") || Reader[0].at("lock state = cache", 1)) || Reader[1].counted || cache.readers == 0;
+    fact forall a in 0..2 { !(Reader[a].done() && (Writer.at("lock state = cache", 1) || Writer.at("start"))) || Reader[a].counted };
+}
