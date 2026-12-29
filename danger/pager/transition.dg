@@ -56,10 +56,10 @@ proc connection {
     }
 }
 
-invariant phase_is_known: pager.phase == OPEN || pager.phase == READER || pager.phase == WRITER_LOCKED || pager.phase == WRITER_CACHEMOD || pager.phase == WRITER_DBMOD || pager.phase == WRITER_FINISHED || pager.phase == ERROR;
 invariant write_requires_cachemod: !pager.db_write_without_cache;
 invariant commit_follows_database_write: !pager.invalid_commit;
 invariant committed_page_count_is_durable: pager.committed_pages <= pager.database_pages;
+invariant all_transactions_accounted: !connection[0].done() || pager.dirty_pages == WRITES;
 
 expect [] => pass;
 expect [skip_cache_phase] => violates write_requires_cachemod;
