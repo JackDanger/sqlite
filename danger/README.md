@@ -19,7 +19,8 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
 | Worker-thread create/join ownership, result publication, and synchronous fallback | `src/threads.c:sqlite3ThreadCreate/Join`, `src/vdbesort.c:vdbeSorterJoinAll` | [`threadpool/create_join.dg`](threadpool/create_join.dg) | check passes; 8 expectations pass; audit strong, 41/41 mutations closed |
 | Unlock notification callback batching and wait-cycle detection | `src/notify.c:sqlite3_unlock_notify` | [`notify/unlock_notify.dg`](notify/unlock_notify.dg) | check passes; 6 expectations pass; audit strong, 28/28 mutations closed |
-| Unix and Windows VFS locking details, including process lifetime and byte-range interactions | `src/os_unix.c`, `src/os_win.c`, `src/os.c` | partially abstracted by the rollback model | no OS-level implementation equivalence claim |
+| POSIX deferred close while same-process inode locks remain held | `src/os_unix.c:setPendingFd`, `closePendingFds`, `unixClose` | [`os_locks/posix_close.dg`](os_locks/posix_close.dg) | check passes; 6 expectations pass; audit strong, 26/26 mutations closed |
+| Other Unix/Windows VFS lock details, byte-range and process-lifetime interactions | `src/os_unix.c`, `src/os_win.c`, `src/os.c` | partly modeled | no OS-level implementation equivalence claim |
 
 Run every checked model together with `danger/verify-models.sh`. Set
 `DANGER=/path/to/current/danger` when the `danger` on `PATH` is older than
