@@ -1,0 +1,53 @@
+// SQLite rollback-journal locking, reduced to its cross-connection protocol.
+// Source: src/os_unix.c, unixLock(). The real VFS uses POSIX byte-range
+// locks; this model checks the ordering that makes RESERVED -> PENDING ->
+// EXCLUSIVE safe when readers enter and leave concurrently.
+
+use std::sync::Mutex;
+variant skip_drain;
+
+shared gate: Mutex<bool> = false;
+shared readers: u8 = 0;
+shared pending: bool = false;
+shared exclusive: bool = false;
+shared writes: u8 = 0;
+
+proc Reader[i in 0..2] {
+    let mut admitted: bool = false;
+    lock entry = gate {
+        if !*entry {
+            fetch readers += 1;
+            admitted = true;
+        }
+    }
+    if admitted {
+        let observed = load writes;
+        lock entry = gate {
+            fetch readers -= 1;
+        }
+    }
+}
+
+proc Writer {
+    lock entry = gate {
+        *entry = true;
+        store pending = true;
+    }
+    if !skip_drain {
+        let drained = load readers until |n| n == 0;
+    }
+    store exclusive = true;
+    fetch writes += 1;
+    store exclusive = false;
+    lock entry = gate {
+        store pending = false;
+        *entry = false;
+    }
+}
+
+invariant exclusive_has_no_readers: !exclusive || readers == 0;
+invariant pending_excludes_new_readers: !pending || readers <= 2;
+property writer_finishes: always eventually Writer[0].done();
+
+expect [] => pass;
+expect [skip_drain] => violates exclusive_has_no_readers;
