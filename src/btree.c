@@ -7654,6 +7654,18 @@ static void dropCell(MemPage *pPage, int idx, int sz, int *pRC){
 ** Fixes or enhancements to this routine should be reflected in
 ** insertCellFast()!
 */
+#ifdef SQLITE_DANGER
+extern int danger_btree_insert_cell(
+  void *pPage, void *pDbPage, u8 *data, u8 *aCellIdx,
+  int hdr, int cellOffset, int usableSize,
+  u16 *pnCell, int *pnFree, u8 *pnOverflow, u8 **apOvfl, u16 *aiOvfl,
+  int i, u8 *pCell, int sz, u8 *pTemp, u32 iChild, int *pDidOverflow
+);
+int danger_btree_pager_write(void *pDbPage){
+  return sqlite3PagerWrite((DbPage*)pDbPage);
+}
+#endif
+
 static int insertCell(
   MemPage *pPage,   /* Page into which we are copying */
   int i,            /* New cell becomes the i-th cell of the page */
@@ -7662,6 +7674,29 @@ static int insertCell(
   u8 *pTemp,        /* Temp storage space for pCell, if needed */
   Pgno iChild       /* If non-zero, replace first 4 bytes with this value */
 ){
+#ifdef SQLITE_DANGER
+  int didOverflow = 0;
+  int rc;
+  assert( i>=0 && i<=pPage->nCell+pPage->nOverflow );
+  assert( sqlite3_mutex_held(pPage->pBt->mutex) );
+  assert( pPage->nFree>=0 );
+  assert( iChild>0 );
+  rc = danger_btree_insert_cell(
+    pPage, pPage->pDbPage, pPage->aData, pPage->aCellIdx,
+    pPage->hdrOffset, pPage->cellOffset, (int)pPage->pBt->usableSize,
+    &pPage->nCell, &pPage->nFree, &pPage->nOverflow, pPage->apOvfl, pPage->aiOvfl,
+    i, pCell, sz, pTemp, (u32)iChild, &didOverflow
+  );
+  if( rc ) return rc==11 ? SQLITE_CORRUPT_PAGE(pPage) : rc;
+#ifndef SQLITE_OMIT_AUTOVACUUM
+  if( !didOverflow && pPage->pBt->autoVacuum ){
+    int rc2 = SQLITE_OK;
+    ptrmapPutOvflPtr(pPage, pPage, pCell, &rc2);
+    if( rc2 ) return rc2;
+  }
+#endif
+  return SQLITE_OK;
+#else
   int idx = 0;      /* Where to write new cell content in data[] */
   int j;            /* Loop counter */
   u8 *data;         /* The content of the whole page */
@@ -7739,6 +7774,7 @@ static int insertCell(
 #endif
   }
   return SQLITE_OK;
+#endif
 }
 
 /*
@@ -7757,6 +7793,29 @@ static int insertCellFast(
   u8 *pCell,        /* Content of the new cell */
   int sz            /* Bytes of content in pCell */
 ){
+#ifdef SQLITE_DANGER
+  int didOverflow = 0;
+  int rc;
+  assert( (i>=0 && i<=pPage->nCell+pPage->nOverflow) || CORRUPT_DB );
+  assert( sqlite3_mutex_held(pPage->pBt->mutex) );
+  assert( pPage->nFree>=0 );
+  assert( pPage->nOverflow==0 );
+  rc = danger_btree_insert_cell(
+    pPage, pPage->pDbPage, pPage->aData, pPage->aCellIdx,
+    pPage->hdrOffset, pPage->cellOffset, (int)pPage->pBt->usableSize,
+    &pPage->nCell, &pPage->nFree, &pPage->nOverflow, pPage->apOvfl, pPage->aiOvfl,
+    i, pCell, sz, 0, 0, &didOverflow
+  );
+  if( rc ) return rc==11 ? SQLITE_CORRUPT_PAGE(pPage) : rc;
+#ifndef SQLITE_OMIT_AUTOVACUUM
+  if( !didOverflow && pPage->pBt->autoVacuum ){
+    int rc2 = SQLITE_OK;
+    ptrmapPutOvflPtr(pPage, pPage, pCell, &rc2);
+    if( rc2 ) return rc2;
+  }
+#endif
+  return SQLITE_OK;
+#else
   int idx = 0;      /* Where to write new cell content in data[] */
   int j;            /* Loop counter */
   u8 *data;         /* The content of the whole page */
@@ -7823,6 +7882,7 @@ static int insertCellFast(
 #endif
   }
   return SQLITE_OK;
+#endif
 }
 
 /*

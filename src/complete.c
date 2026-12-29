@@ -141,7 +141,23 @@ extern const char sqlite3IsEbcdicIdChar[];
 ** to recognize the end of a trigger can be omitted.  All we have to do
 ** is look for a semicolon that is not part of an string or comment.
 */
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII) \
+  && !defined(SQLITE_OMIT_TRIGGER) && !defined(SQLITE_OMIT_EXPLAIN) \
+  && !defined(SQLITE_OMIT_TCL_VARIABLE)
+extern sqlite3_int64 danger_sql_incomplete(const char *zSql);
+#endif
+
 sqlite3_int64 sqlite3_incomplete(const char *zSql){
+#ifdef SQLITE_ENABLE_API_ARMOR
+  if( zSql==0 ){
+    return SQLITE_MISUSE_BKPT;
+  }
+#endif
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII) \
+  && !defined(SQLITE_OMIT_TRIGGER) && !defined(SQLITE_OMIT_EXPLAIN) \
+  && !defined(SQLITE_OMIT_TCL_VARIABLE)
+  return danger_sql_incomplete(zSql);
+#else
   u8 state = 0;   /* Current state, using numbers defined in header comment */
   u8 token;       /* Value of the next token */
   u8 pending = 0; /* unmatched structure character */
@@ -374,6 +390,7 @@ incomplete_finish:
                ((u64)pending<<16) |
                ((u64)statemap[state]<<8) |
                (state>1 || pending!=0));
+#endif
 }
 int sqlite3_complete(const char *zSql){
   return sqlite3_incomplete(zSql)==0;

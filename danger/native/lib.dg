@@ -4791,3 +4791,512 @@ pub unsafe extern "C" fn danger_vdbe_filter_hash(
     }
     h
 }
+
+// =========================================================================
+// Wave 8: SQL completeness DFA (complete.c), util.c LogEst/int/hex/hash,
+//         B-tree insertCell/insertCellFast, whereSortingCost
+// =========================================================================
+
+const COMPLETE_TRANS: [[u8; 8]; 8] = [
+    [1, 0, 2, 3, 4, 2, 2, 2],
+    [1, 1, 2, 3, 4, 2, 2, 2],
+    [1, 2, 2, 2, 2, 2, 2, 2],
+    [1, 3, 3, 2, 4, 2, 2, 2],
+    [1, 4, 2, 2, 2, 4, 5, 2],
+    [6, 5, 5, 5, 5, 5, 5, 5],
+    [6, 6, 5, 5, 5, 5, 5, 7],
+    [1, 7, 5, 5, 5, 5, 5, 5],
+];
+
+const COMPLETE_STATEMAP: [u8; 8] = [0, 0, 1, 1, 1, 3, 2, 1];
+
+#[inline(always)]
+unsafe fn ascii_eq_ignore_case(p: *const u8, lit: &[u8]) -> bool {
+    let mut i = 0usize;
+    let n = lit.len();
+    let tbl = UPPER_TO_LOWER.as_ptr();
+    let lp = lit.as_ptr();
+    while i < n {
+        if *tbl.add(*p.add(i) as usize) != *lp.add(i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_sql_incomplete(mut z: *const u8) -> i64 {
+    let mut state: u8 = 0;
+    let mut pending: u8 = 0;
+    let mut n_paren: i32 = 0;
+
+    loop {
+        let ch = *z;
+        if ch == 0 {
+            break;
+        }
+        let token: u8;
+        match ch {
+            b';' => {
+                token = 0; // tkSEMI
+            }
+            b' ' | b'\r' | b'\t' | b'\n' | 0x0b | 0x0c => {
+                token = 1; // tkWS
+            }
+            b'/' => {
+                if *z.add(1) != b'*' {
+                    token = 2; // tkOTHER
+                } else {
+                    z = z.add(2);
+                    while *z != 0 && (*z != b'*' || *z.add(1) != b'/') {
+                        z = z.add(1);
+                    }
+                    if *z == 0 {
+                        pending = b'/';
+                        break;
+                    }
+                    z = z.add(1);
+                    token = 1;
+                }
+            }
+            b'-' => {
+                if *z.add(1) != b'-' {
+                    token = 2;
+                } else {
+                    while *z != 0 && *z != b'\n' {
+                        z = z.add(1);
+                    }
+                    if *z == 0 {
+                        pending = b'-';
+                        break;
+                    }
+                    token = 1;
+                }
+            }
+            b'[' => {
+                z = z.add(1);
+                while *z != 0 && *z != b']' {
+                    z = z.add(1);
+                }
+                if *z == 0 {
+                    pending = b']';
+                    break;
+                }
+                token = 2;
+            }
+            b'`' | b'"' | b'\'' => {
+                let delim = ch;
+                z = z.add(1);
+                while *z != 0 && *z != delim {
+                    z = z.add(1);
+                }
+                if *z == 0 {
+                    pending = delim;
+                    break;
+                }
+                token = 2;
+            }
+            b'$' | b'@' | b':' | b'#' => {
+                let mut i = 1usize;
+                let mut n = 0usize;
+                loop {
+                    let c = *z.add(i);
+                    if c == 0 {
+                        break;
+                    }
+                    if ctype_idchar(c) {
+                        n += 1;
+                    } else if c == b'(' && n > 0 {
+                        loop {
+                            i += 1;
+                            let c2 = *z.add(i);
+                            if c2 == 0 || ctype_isspace(c2) || c2 == b')' {
+                                break;
+                            }
+                        }
+                        if *z.add(i) == b')' {
+                            i += 1;
+                        }
+                        break;
+                    } else if c == b':' && *z.add(i + 1) == b':' {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                    i += 1;
+                }
+                z = z.add(i - 1);
+                token = 2;
+            }
+            b'(' => {
+                n_paren += 1;
+                token = 2;
+            }
+            b')' => {
+                n_paren -= 1;
+                token = 2;
+            }
+            _ => {
+                if ch == 0xef && *z.add(1) == 0xbb && *z.add(2) == 0xbf {
+                    z = z.add(2);
+                    token = 1;
+                } else if ctype_idchar(ch) {
+                    let mut n_id = 1usize;
+                    while ctype_idchar(*z.add(n_id)) {
+                        n_id += 1;
+                    }
+                    token = match ch {
+                        b'c' | b'C' => {
+                            if n_id == 6 && ascii_eq_ignore_case(z, b"create") { 4 } else { 2 }
+                        }
+                        b't' | b'T' => {
+                            if n_id == 7 && ascii_eq_ignore_case(z, b"trigger") {
+                                6
+                            } else if n_id == 4 && ascii_eq_ignore_case(z, b"temp") {
+                                5
+                            } else if n_id == 9 && ascii_eq_ignore_case(z, b"temporary") {
+                                5
+                            } else {
+                                2
+                            }
+                        }
+                        b'e' | b'E' => {
+                            if n_id == 3 && ascii_eq_ignore_case(z, b"end") {
+                                7
+                            } else if n_id == 7 && ascii_eq_ignore_case(z, b"explain") {
+                                3
+                            } else {
+                                2
+                            }
+                        }
+                        _ => 2,
+                    };
+                    z = z.add(n_id - 1);
+                } else {
+                    token = 2;
+                }
+            }
+        }
+        state = *(*COMPLETE_TRANS.as_ptr().add(state as usize)).as_ptr().add(token as usize);
+        z = z.add(1);
+    }
+
+    if state == 0 && pending == 0 {
+        return 16; // SQLITE_EMPTY
+    }
+    if state == 1 {
+        n_paren = 0;
+    }
+    let sm = *COMPLETE_STATEMAP.as_ptr().add(state as usize) as u64;
+    let inc = if state > 1 || pending != 0 { 1u64 } else { 0u64 };
+    ((((n_paren as u32) as u64) << 32) | ((pending as u64) << 16) | (sm << 8) | inc) as i64
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_str_ihash(mut z: *const u8) -> u8 {
+    let mut h = 0u8;
+    if z.is_null() {
+        return 0;
+    }
+    let tbl = UPPER_TO_LOWER.as_ptr();
+    while *z != 0 {
+        h = h.wrapping_add(*tbl.add(*z as usize));
+        z = z.add(1);
+    }
+    h
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_hex_to_int(mut h: i32) -> u8 {
+    h += 9 * (1 & (h >> 6));
+    (h & 0xf) as u8
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_dec_or_hex_to_i64(z: *const u8, p_out: *mut i64) -> i32 {
+    if *z == b'0' && (*z.add(1) == b'x' || *z.add(1) == b'X') {
+        let mut i = 2usize;
+        while *z.add(i) == b'0' {
+            i += 1;
+        }
+        let mut u = 0u64;
+        let mut k = i;
+        while ctype_isxdigit(*z.add(k)) {
+            u = u.wrapping_mul(16).wrapping_add(danger_hex_to_int(*z.add(k) as i32) as u64);
+            k += 1;
+        }
+        *p_out = u as i64;
+        if k - i > 16 {
+            return 2;
+        }
+        if *z.add(k) != 0 {
+            return 1;
+        }
+        return 0;
+    }
+    let mut n = 0usize;
+    while n < 0x3fff_ffff {
+        let c = *z.add(n);
+        if (c >= b'0' && c <= b'9') || c == b'+' || c == b'-' || c == b' ' || c == b'\n' || c == b'\t' {
+            n += 1;
+        } else {
+            break;
+        }
+    }
+    if *z.add(n) != 0 {
+        n += 1;
+    }
+    danger_atoi64(z, p_out, n as i32, 1)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_get_int32(mut z_num: *const u8, p_value: *mut i32) -> i32 {
+    let mut neg = 0i64;
+    if *z_num == b'-' {
+        neg = 1;
+        z_num = z_num.add(1);
+    } else if *z_num == b'+' {
+        z_num = z_num.add(1);
+    } else if *z_num == b'0'
+        && (*z_num.add(1) == b'x' || *z_num.add(1) == b'X')
+        && ctype_isxdigit(*z_num.add(2))
+    {
+        z_num = z_num.add(2);
+        while *z_num == b'0' {
+            z_num = z_num.add(1);
+        }
+        let mut u = 0u32;
+        let mut i = 0usize;
+        while i < 8 && ctype_isxdigit(*z_num.add(i)) {
+            u = u.wrapping_mul(16).wrapping_add(danger_hex_to_int(*z_num.add(i) as i32) as u32);
+            i += 1;
+        }
+        if (u & 0x8000_0000) == 0 && !ctype_isxdigit(*z_num.add(i)) {
+            *p_value = u as i32;
+            return 1;
+        }
+        return 0;
+    }
+    if !ctype_isdigit(*z_num) {
+        return 0;
+    }
+    while *z_num == b'0' {
+        z_num = z_num.add(1);
+    }
+    let mut v = 0i64;
+    let mut i = 0usize;
+    while i < 11 {
+        let c = (*z_num.add(i) as i32) - (b'0' as i32);
+        if c < 0 || c > 9 {
+            break;
+        }
+        v = v * 10 + (c as i64);
+        i += 1;
+    }
+    if i > 10 || v - neg > 2147483647 {
+        return 0;
+    }
+    if neg != 0 {
+        v = -v;
+    }
+    *p_value = v as i32;
+    1
+}
+
+const LOGEST_ADD_TBL: [u8; 32] = [
+    10, 10, 9, 9, 8, 8, 7, 7, 7, 6, 6, 6, 5, 5, 5, 4,
+     4,  4, 4, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2,
+];
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_logest_add(a: i16, b: i16) -> i16 {
+    if a >= b {
+        if a > b + 49 { return a; }
+        if a > b + 31 { return a + 1; }
+        a + (*LOGEST_ADD_TBL.as_ptr().add((a - b) as usize) as i16)
+    } else {
+        if b > a + 49 { return b; }
+        if b > a + 31 { return b + 1; }
+        b + (*LOGEST_ADD_TBL.as_ptr().add((b - a) as usize) as i16)
+    }
+}
+
+const LOGEST_A: [i16; 8] = [0, 2, 3, 5, 6, 7, 8, 9];
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_logest(mut x: u64) -> i16 {
+    let mut y: i16 = 40;
+    if x < 8 {
+        if x < 2 {
+            return 0;
+        }
+        while x < 8 {
+            y -= 10;
+            x <<= 1;
+        }
+    } else {
+        let i = 60 - (x.leading_zeros() as i32);
+        y += (i * 10) as i16;
+        x >>= i as u32;
+    }
+    *LOGEST_A.as_ptr().add((x & 7) as usize) + y - 10
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_logest_from_double(x: f64) -> i16 {
+    if x <= 1.0 {
+        return 0;
+    }
+    if x <= 2000000000.0 {
+        return danger_logest(x as u64);
+    }
+    let a = x.to_bits();
+    let e = ((a >> 52) as i16) - 1022;
+    e * 10
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_logest_to_int(x: i16) -> u64 {
+    let mut n = (x % 10) as i64;
+    let q = (x / 10) as i32;
+    if n >= 5 {
+        n -= 2;
+    } else if n >= 1 {
+        n -= 1;
+    }
+    if q > 60 {
+        return i64::MAX as u64;
+    }
+    let base = (n + 8) as u64;
+    if q >= 3 {
+        base << ((q - 3) as u32)
+    } else {
+        base >> ((3 - q) as u32)
+    }
+}
+
+unsafe extern "C" {
+    fn danger_btree_pager_write(p_db_page: *mut c_void) -> i32;
+}
+
+#[inline(always)]
+unsafe fn put_be32(p: *mut u8, v: u32) {
+    *p = (v >> 24) as u8;
+    *p.add(1) = (v >> 16) as u8;
+    *p.add(2) = (v >> 8) as u8;
+    *p.add(3) = v as u8;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_btree_insert_cell(
+    p_page: *mut c_void,
+    p_db_page: *mut c_void,
+    data: *mut u8,
+    a_cell_idx: *mut u8,
+    hdr: i32,
+    cell_offset: i32,
+    usable_size: i32,
+    n_cell: *mut u16,
+    n_free: *mut i32,
+    n_overflow: *mut u8,
+    ap_ovfl: *mut *mut u8,
+    ai_ovfl: *mut u16,
+    i: i32,
+    mut p_cell: *mut u8,
+    sz: i32,
+    p_temp: *mut u8,
+    i_child: u32,
+    p_did_overflow: *mut i32,
+) -> i32 {
+    if *n_overflow != 0 || sz + 2 > *n_free {
+        if !p_temp.is_null() {
+            std::ptr::copy_nonoverlapping(p_cell, p_temp, sz as usize);
+            p_cell = p_temp;
+        }
+        if i_child != 0 {
+            put_be32(p_cell, i_child);
+        }
+        let j = *n_overflow as usize;
+        *n_overflow = (j + 1) as u8;
+        *ap_ovfl.add(j) = p_cell;
+        *ai_ovfl.add(j) = i as u16;
+        *p_did_overflow = 1;
+        return 0;
+    }
+
+    *p_did_overflow = 0;
+    let rc = danger_btree_pager_write(p_db_page);
+    if rc != 0 {
+        return rc;
+    }
+    let mut idx = 0i32;
+    let rc2 = danger_btree_allocate_space(
+        p_page,
+        data,
+        hdr,
+        cell_offset,
+        *n_cell as i32,
+        usable_size,
+        *n_free,
+        sz,
+        &mut idx,
+    );
+    if rc2 != 0 {
+        return rc2;
+    }
+    *n_free -= ((2 + sz) as u16) as i32;
+    if i_child != 0 {
+        std::ptr::copy_nonoverlapping(p_cell.add(4), data.add((idx + 4) as usize), (sz - 4) as usize);
+        put_be32(data.add(idx as usize), i_child);
+    } else {
+        std::ptr::copy_nonoverlapping(p_cell, data.add(idx as usize), sz as usize);
+    }
+    let cur_n = *n_cell as i32;
+    let p_ins = a_cell_idx.add((i * 2) as usize);
+    if i < cur_n {
+        std::ptr::copy(p_ins, p_ins.add(2), (2 * (cur_n - i)) as usize);
+    }
+    put_be16(p_ins, idx);
+    *n_cell = (cur_n + 1) as u16;
+    let p_cnt_lo = data.add((hdr + 4) as usize);
+    let next_lo = (*p_cnt_lo).wrapping_add(1);
+    *p_cnt_lo = next_lo;
+    if next_lo == 0 {
+        let p_cnt_hi = data.add((hdr + 3) as usize);
+        *p_cnt_hi = (*p_cnt_hi).wrapping_add(1);
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_where_sorting_cost(
+    n_expr: i32,
+    wctrl_flags: u32,
+    i_limit: i16,
+    mut n_row: i16,
+    n_order_by: i32,
+    n_sorted: i32,
+) -> i16 {
+    let n_col = danger_logest(((n_expr + 59) / 30) as u64);
+    let mut r_sort_cost = n_row + n_col;
+    if n_sorted > 0 && n_order_by > 0 {
+        let scaled = ((n_order_by - n_sorted) * 100) / n_order_by;
+        r_sort_cost += danger_logest(scaled as u64) - 66;
+    }
+    if (wctrl_flags & 0x4000) != 0 {
+        r_sort_cost += 10;
+        if n_sorted != 0 {
+            r_sort_cost += 6;
+        }
+        if i_limit < n_row {
+            n_row = i_limit;
+        }
+    } else if (wctrl_flags & 0x0100) != 0 {
+        if n_row > 10 {
+            n_row -= 10;
+        }
+    }
+    let est = if n_row <= 10 { 0 } else { danger_logest(n_row as u64) - 33 };
+    r_sort_cost + est
+}

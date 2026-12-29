@@ -488,7 +488,21 @@ int sqlite3_strnicmp(const char *zLeft, const char *zRight, int N){
 /*
 ** Compute an 8-bit hash on a string that is insensitive to case differences
 */
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+extern u8 danger_str_ihash(const char *z);
+extern u8 danger_hex_to_int(int h);
+extern int danger_dec_or_hex_to_i64(const char *z, i64 *pOut);
+extern int danger_get_int32(const char *zNum, int *pValue);
+extern LogEst danger_logest_add(LogEst a, LogEst b);
+extern LogEst danger_logest(u64 x);
+extern LogEst danger_logest_from_double(double x);
+extern u64 danger_logest_to_int(LogEst x);
+#endif
+
 u8 sqlite3StrIHash(const char *z){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  return danger_str_ihash(z);
+#else
   u8 h = 0;
   if( z==0 ) return 0;
   while( z[0] ){
@@ -496,6 +510,7 @@ u8 sqlite3StrIHash(const char *z){
     z++;
   }
   return h;
+#endif
 }
 
 #if !defined(SQLITE_DISABLE_INTRINSIC)               \
@@ -1319,6 +1334,9 @@ int sqlite3Atoi64(const char *zNum, i64 *pNum, int length, u8 enc){
 **     3    Special case of 9223372036854775808
 */
 int sqlite3DecOrHexToI64(const char *z, i64 *pOut){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII) && !defined(SQLITE_OMIT_HEX_INTEGER)
+  return danger_dec_or_hex_to_i64(z, pOut);
+#else
 #ifndef SQLITE_OMIT_HEX_INTEGER
   if( z[0]=='0'
    && (z[1]=='x' || z[1]=='X')
@@ -1340,6 +1358,7 @@ int sqlite3DecOrHexToI64(const char *z, i64 *pOut){
     if( z[n] ) n++;
     return sqlite3Atoi64(z, pOut, n, SQLITE_UTF8);
   }
+#endif
 }
 
 /*
@@ -1353,6 +1372,9 @@ int sqlite3DecOrHexToI64(const char *z, i64 *pOut){
 ** input number to be zero-terminated.
 */
 int sqlite3GetInt32(const char *zNum, int *pValue){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII) && !defined(SQLITE_OMIT_HEX_INTEGER)
+  return danger_get_int32(zNum, pValue);
+#else
   sqlite_int64 v = 0;
   int i, c;
   int neg = 0;
@@ -1405,6 +1427,7 @@ int sqlite3GetInt32(const char *zNum, int *pValue){
   }
   *pValue = (int)v;
   return 1;
+#endif
 }
 
 /*
@@ -1939,6 +1962,9 @@ SQLITE_OPT_INLINE u64 sqlite3BSwap64(u64 x){
 */
 u8 sqlite3HexToInt(int h){
   assert( (h>='0' && h<='9') ||  (h>='a' && h<='f') ||  (h>='A' && h<='F') );
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  return danger_hex_to_int(h);
+#else
 #ifdef SQLITE_ASCII
   h += 9*(1&(h>>6));
 #endif
@@ -1946,6 +1972,7 @@ u8 sqlite3HexToInt(int h){
   h += 9*(1&~(h>>4));
 #endif
   return (u8)(h & 0xf);
+#endif
 }
 
 #if !defined(SQLITE_OMIT_BLOB_LITERAL)
@@ -2148,6 +2175,9 @@ void sqlite3FileSuffix3(const char *zBaseFilename, char *z){
 **
 */
 LogEst sqlite3LogEstAdd(LogEst a, LogEst b){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  return danger_logest_add(a, b);
+#else
   static const unsigned char x[] = {
      10, 10,                         /* 0,1 */
       9, 9,                          /* 2,3 */
@@ -2168,6 +2198,7 @@ LogEst sqlite3LogEstAdd(LogEst a, LogEst b){
     if( b>a+31 ) return b+1;
     return b+x[b-a];
   }
+#endif
 }
 
 /*
@@ -2175,6 +2206,9 @@ LogEst sqlite3LogEstAdd(LogEst a, LogEst b){
 ** approximation for 10*log2(x).
 */
 LogEst sqlite3LogEst(u64 x){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  return danger_logest(x);
+#else
   static LogEst a[] = { 0, 2, 3, 5, 6, 7, 8, 9 };
   LogEst y = 40;
   if( x<8 ){
@@ -2191,6 +2225,7 @@ LogEst sqlite3LogEst(u64 x){
 #endif
   }
   return a[x&7] + y - 10;
+#endif
 }
 
 /*
@@ -2198,6 +2233,9 @@ LogEst sqlite3LogEst(u64 x){
 ** In other words, compute an approximation for 10*log2(x).
 */
 LogEst sqlite3LogEstFromDouble(double x){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  return danger_logest_from_double(x);
+#else
   u64 a;
   LogEst e;
   assert( sizeof(x)==8 && sizeof(a)==8 );
@@ -2206,12 +2244,16 @@ LogEst sqlite3LogEstFromDouble(double x){
   memcpy(&a, &x, 8);
   e = (a>>52) - 1022;
   return e*10;
+#endif
 }
 
 /*
 ** Convert a LogEst into an integer.
 */
 u64 sqlite3LogEstToInt(LogEst x){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  return danger_logest_to_int(x);
+#else
   u64 n;
   n = x%10;
   x /= 10;
@@ -2219,6 +2261,7 @@ u64 sqlite3LogEstToInt(LogEst x){
   else if( n>=1 ) n -= 1;
   if( x>60 ) return (u64)LARGEST_INT64;
   return x>=3 ? (n+8)<<(x-3) : (n+8)>>(3-x);
+#endif
 }
 
 /*

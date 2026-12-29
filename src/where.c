@@ -5746,12 +5746,26 @@ static const char *wherePathName(WherePath *pPath, int nLoop, WhereLoop *pLast){
 ** nOrderby columns and that the first nSorted columns are already in
 ** order.
 */
+#if defined(SQLITE_DANGER) && !defined(SQLITE_TEST)
+extern LogEst danger_where_sorting_cost(
+  int nExpr, u32 wctrlFlags, LogEst iLimit, LogEst nRow, int nOrderBy, int nSorted
+);
+#endif
+
 static LogEst whereSortingCost(
   WhereInfo *pWInfo, /* Query planning context */
   LogEst nRow,       /* Estimated number of rows to sort */
   int nOrderBy,      /* Number of ORDER BY clause terms */
   int nSorted        /* Number of initial ORDER BY terms naturally in order */
 ){
+#if defined(SQLITE_DANGER) && !defined(SQLITE_TEST)
+  assert( pWInfo->pSelect!=0 );
+  assert( pWInfo->pSelect->pEList!=0 );
+  return danger_where_sorting_cost(
+    pWInfo->pSelect->pEList->nExpr, pWInfo->wctrlFlags, pWInfo->iLimit,
+    nRow, nOrderBy, nSorted
+  );
+#else
   /* Estimated cost of a full external sort, where N is
   ** the number of rows to sort is:
   **
@@ -5807,6 +5821,7 @@ static LogEst whereSortingCost(
   }
   rSortCost += estLog(nRow);
   return rSortCost;
+#endif
 }
 
 /*
