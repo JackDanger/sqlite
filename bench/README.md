@@ -302,3 +302,11 @@ drawing 60,000 mixed-size random buffers. Matching host clang's LLVM
 in `bench/registry-llvm.sh` enables cross-language LTO inlining both ways.
 With `chacha_block` outlined, 16 alternating pairs on M1 Pro gave
 55.66 ms upstream and 55.47 ms with Danger (Danger won 10/16 pairs).
+
+## Bitvec
+
+`bench/bitvec.c` runs SQLite's builtin `SQLITE_TESTCTRL_BITVEC_TEST`
+verification across dense bitmap, hash, and multi-level sub-tree sizes
+(100 through 500,000 bits). Across 16 alternating LTO pairs on M1 Pro,
+medians were 18.65 ms upstream and 18.56 ms with Danger (Danger won
+8/16 pairs).

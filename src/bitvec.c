@@ -123,6 +123,16 @@ Bitvec *sqlite3BitvecCreate(u32 iSize){
   return p;
 }
 
+#if defined(SQLITE_DANGER) && SQLITE_PTRSIZE==8
+extern int danger_bitvec_test(const Bitvec*, u32);
+extern int danger_bitvec_set(Bitvec*, u32);
+extern void danger_bitvec_clear(Bitvec*, u32);
+extern void danger_bitvec_destroy(Bitvec*);
+void *danger_sqlite_malloc_zero(sqlite3_uint64 n){
+  return sqlite3MallocZero(n);
+}
+#endif
+
 /*
 ** Check to see if the i-th bit is set.  Return true or false.
 ** If p is NULL (if the bitmap has not been created) or if
@@ -130,6 +140,9 @@ Bitvec *sqlite3BitvecCreate(u32 iSize){
 */
 int sqlite3BitvecTestNotNull(Bitvec *p, u32 i){
   assert( p!=0 );
+#if defined(SQLITE_DANGER) && SQLITE_PTRSIZE==8
+  return danger_bitvec_test(p, i);
+#else
   i--;
   if( i>=p->iSize ) return 0;
   while( p->iDivisor ){
@@ -150,6 +163,7 @@ int sqlite3BitvecTestNotNull(Bitvec *p, u32 i){
     }
     return 0;
   }
+#endif
 }
 int sqlite3BitvecTest(Bitvec *p, u32 i){
   return p!=0 && sqlite3BitvecTestNotNull(p,i);
@@ -168,6 +182,12 @@ int sqlite3BitvecTest(Bitvec *p, u32 i){
 ** Otherwise the behavior is undefined.
 */
 int sqlite3BitvecSet(Bitvec *p, u32 i){
+#if defined(SQLITE_DANGER) && SQLITE_PTRSIZE==8
+  if( p==0 ) return SQLITE_OK;
+  assert( i>0 );
+  assert( i<=p->iSize );
+  return danger_bitvec_set(p, i);
+#else
   u32 h;
   if( p==0 ) return SQLITE_OK;
   assert( i>0 );
@@ -232,6 +252,7 @@ bitvec_set_end:
   p->nSet++;
   p->u.aHash[h] = i;
   return SQLITE_OK;
+#endif
 }
 
 /*
@@ -241,6 +262,12 @@ bitvec_set_end:
 ** that BitvecClear can use to rebuilt its hash table.
 */
 void sqlite3BitvecClear(Bitvec *p, u32 i, void *pBuf){
+#if defined(SQLITE_DANGER) && SQLITE_PTRSIZE==8
+  (void)pBuf;
+  if( p==0 ) return;
+  assert( i>0 );
+  danger_bitvec_clear(p, i);
+#else
   if( p==0 ) return;
   assert( i>0 );
   i--;
@@ -272,12 +299,16 @@ void sqlite3BitvecClear(Bitvec *p, u32 i, void *pBuf){
       }
     }
   }
+#endif
 }
 
 /*
 ** Destroy a bitmap object.  Reclaim all memory used.
 */
 void sqlite3BitvecDestroy(Bitvec *p){
+#if defined(SQLITE_DANGER) && SQLITE_PTRSIZE==8
+  danger_bitvec_destroy(p);
+#else
   if( p==0 ) return;
   if( p->iDivisor ){
     unsigned int i;
@@ -286,6 +317,7 @@ void sqlite3BitvecDestroy(Bitvec *p){
     }
   }
   sqlite3_free(p);
+#endif
 }
 
 /*

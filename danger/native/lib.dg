@@ -680,3 +680,191 @@ pub unsafe extern "C" fn danger_randomness(
     }
     danger_sqlite_leave(mutex);
 }
+
+// Mirrors struct Bitvec on 64-bit platforms (BITVEC_SZ = 512, BITVEC_USIZE = 496).
+const BITVEC_USIZE: usize = 496;
+const BITVEC_NBIT: u32 = (BITVEC_USIZE as u32) * 8;
+const BITVEC_NINT: usize = BITVEC_USIZE / 4;
+const BITVEC_MXHASH: u32 = (BITVEC_NINT as u32) / 2;
+const BITVEC_NPTR: u32 = (BITVEC_USIZE / 8) as u32;
+
+#[repr(C)]
+pub union BitvecData {
+    bitmap: [u8; BITVEC_USIZE],
+    hash: [u32; BITVEC_NINT],
+    sub: [*mut Bitvec; BITVEC_NPTR as usize],
+}
+
+#[repr(C)]
+pub struct Bitvec {
+    size: u32,
+    n_set: u32,
+    divisor: u32,
+    u: BitvecData,
+}
+
+unsafe extern "C" {
+    fn danger_sqlite_malloc_zero(bytes: u64) -> *mut c_void;
+}
+
+#[inline]
+unsafe fn bitvec_alloc(size: u32) -> *mut Bitvec {
+    debug_assert!(std::mem::size_of::<Bitvec>() == 512);
+    let p = danger_sqlite_malloc_zero(std::mem::size_of::<Bitvec>() as u64).cast::<Bitvec>();
+    if !p.is_null() { (*p).size = size; }
+    p
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_bitvec_test(mut p: *const Bitvec, i: u32) -> i32 {
+    if p.is_null() || i == 0 { return 0; }
+    let mut idx = i - 1;
+    if idx >= (*p).size { return 0; }
+    loop {
+        let div = (*p).divisor;
+        if div == 0 { break; }
+        let bin = (idx / div) as usize;
+        idx %= div;
+        debug_assert!(bin < BITVEC_NPTR as usize);
+        p = *(*p).u.sub.as_ptr().add(bin);
+        if p.is_null() { return 0; }
+    }
+    if (*p).size <= BITVEC_NBIT {
+        let byte_idx = (idx >> 3) as usize;
+        debug_assert!(byte_idx < BITVEC_USIZE);
+        ((*(*p).u.bitmap.as_ptr().add(byte_idx) & (1u8 << (idx & 7))) != 0) as i32
+    } else {
+        let mut h = (idx % (BITVEC_NINT as u32)) as usize;
+        let key = idx + 1;
+        let hash = (*p).u.hash.as_ptr();
+        loop {
+            debug_assert!(h < BITVEC_NINT);
+            let entry = *hash.add(h);
+            if entry == 0 { return 0; }
+            if entry == key { return 1; }
+            h += 1;
+            if h >= BITVEC_NINT { h = 0; }
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_bitvec_set(mut p: *mut Bitvec, i: u32) -> i32 {
+    if p.is_null() { return 0; }
+    debug_assert!(i > 0 && i <= (*p).size);
+    let mut idx = i - 1;
+    while (*p).size > BITVEC_NBIT {
+        let div = (*p).divisor;
+        if div == 0 { break; }
+        let bin = (idx / div) as usize;
+        idx %= div;
+        debug_assert!(bin < BITVEC_NPTR as usize);
+        let slot = (*p).u.sub.as_mut_ptr().add(bin);
+        if (*slot).is_null() {
+            let child = bitvec_alloc(div);
+            if child.is_null() { return 7; } // SQLITE_NOMEM
+            *slot = child;
+        }
+        p = *slot;
+    }
+    if (*p).size <= BITVEC_NBIT {
+        let byte_idx = (idx >> 3) as usize;
+        debug_assert!(byte_idx < BITVEC_USIZE);
+        *(*p).u.bitmap.as_mut_ptr().add(byte_idx) |= 1u8 << (idx & 7);
+        return 0;
+    }
+    let mut h = (idx % (BITVEC_NINT as u32)) as usize;
+    let key = idx + 1;
+    let hash = (*p).u.hash.as_mut_ptr();
+    let mut rehash = false;
+    debug_assert!(h < BITVEC_NINT);
+    if *hash.add(h) == 0 {
+        if (*p).n_set >= (BITVEC_NINT as u32) - 1 {
+            rehash = true;
+        }
+    } else {
+        loop {
+            let entry = *hash.add(h);
+            if entry == key { return 0; }
+            h += 1;
+            if h >= BITVEC_NINT { h = 0; }
+            if *hash.add(h) == 0 { break; }
+        }
+        rehash = true;
+    }
+    if rehash && (*p).n_set >= BITVEC_MXHASH {
+        let values = (*p).u.hash;
+        std::ptr::write_bytes((*p).u.sub.as_mut_ptr(), 0, BITVEC_NPTR as usize);
+        let mut div = (*p).size / BITVEC_NPTR;
+        if (*p).size % BITVEC_NPTR != 0 { div += 1; }
+        if div < BITVEC_NBIT { div = BITVEC_NBIT; }
+        (*p).divisor = div;
+        let mut rc = danger_bitvec_set(p, key);
+        let mut j = 0;
+        while j < BITVEC_NINT {
+            let v = *values.as_ptr().add(j);
+            if v != 0 { rc |= danger_bitvec_set(p, v); }
+            j += 1;
+        }
+        return rc;
+    }
+    (*p).n_set += 1;
+    *hash.add(h) = key;
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_bitvec_clear(mut p: *mut Bitvec, i: u32) {
+    if p.is_null() { return; }
+    debug_assert!(i > 0);
+    let mut idx = i - 1;
+    loop {
+        let div = (*p).divisor;
+        if div == 0 { break; }
+        let bin = (idx / div) as usize;
+        idx %= div;
+        debug_assert!(bin < BITVEC_NPTR as usize);
+        p = *(*p).u.sub.as_ptr().add(bin);
+        if p.is_null() { return; }
+    }
+    if (*p).size <= BITVEC_NBIT {
+        let byte_idx = (idx >> 3) as usize;
+        debug_assert!(byte_idx < BITVEC_USIZE);
+        *(*p).u.bitmap.as_mut_ptr().add(byte_idx) &= !(1u8 << (idx & 7));
+    } else {
+        let values = (*p).u.hash;
+        let hash = (*p).u.hash.as_mut_ptr();
+        std::ptr::write_bytes(hash, 0, BITVEC_NINT);
+        (*p).n_set = 0;
+        let target = idx + 1;
+        let mut j = 0;
+        while j < BITVEC_NINT {
+            let v = *values.as_ptr().add(j);
+            if v != 0 && v != target {
+                let mut h = ((v - 1) % (BITVEC_NINT as u32)) as usize;
+                (*p).n_set += 1;
+                while *hash.add(h) != 0 {
+                    h += 1;
+                    if h >= BITVEC_NINT { h = 0; }
+                }
+                *hash.add(h) = v;
+            }
+            j += 1;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_bitvec_destroy(p: *mut Bitvec) {
+    if p.is_null() { return; }
+    if (*p).divisor != 0 {
+        let sub = (*p).u.sub.as_ptr();
+        let mut i = 0;
+        while i < BITVEC_NPTR as usize {
+            let child = *sub.add(i);
+            if !child.is_null() { danger_bitvec_destroy(child); }
+            i += 1;
+        }
+    }
+    danger_sqlite_free(p.cast());
+}
