@@ -185,3 +185,21 @@ from 83.39 to 82.56 ms against 81.89 ms upstream, but opposite attachments
 slowed from 45.39 to 49.46 ms. Another 36 rounds balancing all six orders
 gave 42.90 ms upstream, 46.76 ms with the port and 48.66 ms with inlining.
 The experiment was discarded. The contention overhead remains unresolved.
+
+## Direct B-tree traversal
+
+After moving EnterAll and LeaveAll into Danger, a three-way comparison
+used 24 rounds with all six execution orders repeated four times. The
+new shared executable used release MIR through LLVM and clang -O2 -flto
+for the amalgamation and driver, with the Danger module compiled at -O3.
+The prior binaries were from the preceding LTO comparison.
+
+| Median milliseconds | Original C | Previous port | Direct scan with separate retry |
+|---|---:|---:|---:|
+| Conflict and retry | 82.22 | 83.31 | 82.41 |
+| Reverse attachments | 45.75 | 46.81 | 49.05 |
+
+The attachment workload still regresses. Sorting the first two requests
+in a separate experiment did not resolve it and was dropped. The retained
+implementation follows SQLite attachment order and keeps the contended
+retry loop separate from recursive entry.

@@ -58,3 +58,10 @@ The attached mode of bench/shared.c runs two threads with the same two
 shared databases in reverse attachment order. Each thread prepares and
 executes 10,000 joins. A 30-second alarm bounds a hang. This workload
 allows contention but does not force any particular try-lock outcome.
+
+The native path now also scans the connection's active Db array for
+EnterAll and LeaveAll. It skips absent and private handles and returns
+the noSharedCache hint on entry. Danger reads the pinned Btree prefix
+directly, with C layout assertions for every accessed offset. The C
+functions still implement individual try, blocking lock and unlock
+operations. The model does not verify the array scan or field layout.

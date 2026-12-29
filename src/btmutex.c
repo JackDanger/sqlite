@@ -50,8 +50,14 @@ static void SQLITE_NOINLINE unlockBtreeMutex(Btree *p){
 }
 
 #ifdef SQLITE_DANGER
-extern void danger_bt_enter(Btree*, int*, int);
-extern void danger_bt_leave(Btree*, int*);
+#include <stddef.h>
+_Static_assert(sizeof(Db)==32 && offsetof(Db,pBt)==8
+    && offsetof(Btree,sharable)==17 && offsetof(Btree,locked)==18
+    && offsetof(Btree,wantToLock)==20 && offsetof(Btree,pNext)==32,
+    "Danger requires the 64-bit Db and Btree layout");
+extern void danger_bt_enter(Btree*);
+extern void danger_bt_leave(Btree*);
+extern int danger_bt_all(const Db*, int, int);
 int danger_bt_try(Btree *p){
   int rc = sqlite3_mutex_try(p->pBt->mutex);
   if( rc==SQLITE_OK ){
@@ -60,14 +66,6 @@ int danger_bt_try(Btree *p){
   }
   return rc;
 }
-Btree *danger_bt_next(Btree *p){
-  assert( p->sharable );
-  assert( p->pNext==0 || p->pNext->pBt>p->pBt );
-  assert( !p->locked || p->wantToLock>0 );
-  return p->pNext;
-}
-int danger_bt_held(Btree *p){ return p->locked; }
-int danger_bt_wanted(Btree *p){ return p->wantToLock; }
 void danger_bt_lock(Btree *p){ lockBtreeMutex(p); }
 void danger_bt_unlock(Btree *p){ unlockBtreeMutex(p); }
 #else
@@ -114,7 +112,7 @@ void sqlite3BtreeEnter(Btree *p){
 
   if( !p->sharable ) return;
 #ifdef SQLITE_DANGER
-  danger_bt_enter(p, &p->wantToLock, p->locked);
+  danger_bt_enter(p);
 #else
   p->wantToLock++;
   if( p->locked ) return;
@@ -175,7 +173,7 @@ void sqlite3BtreeLeave(Btree *p){
   if( p->sharable ){
     assert( p->wantToLock>0 );
 #ifdef SQLITE_DANGER
-    danger_bt_leave(p, &p->wantToLock);
+    danger_bt_leave(p);
 #else
     p->wantToLock--;
     if( p->wantToLock==0 ){
@@ -218,6 +216,10 @@ int sqlite3BtreeHoldsMutex(Btree *p){
 ** at the same instant.
 */
 static void SQLITE_NOINLINE btreeEnterAll(sqlite3 *db){
+#ifdef SQLITE_DANGER
+  assert( sqlite3_mutex_held(db->mutex) );
+  db->noSharedCache = (u8)danger_bt_all(db->aDb, db->nDb, 1);
+#else
   int i;
   u8 skipOk = 1;
   Btree *p;
@@ -230,11 +232,16 @@ static void SQLITE_NOINLINE btreeEnterAll(sqlite3 *db){
     }
   }
   db->noSharedCache = skipOk;
+#endif
 }
 void sqlite3BtreeEnterAll(sqlite3 *db){
   if( db->noSharedCache==0 ) btreeEnterAll(db);
 }
 static void SQLITE_NOINLINE btreeLeaveAll(sqlite3 *db){
+#ifdef SQLITE_DANGER
+  assert( sqlite3_mutex_held(db->mutex) );
+  danger_bt_all(db->aDb, db->nDb, 0);
+#else
   int i;
   Btree *p;
   assert( sqlite3_mutex_held(db->mutex) );
@@ -242,6 +249,7 @@ static void SQLITE_NOINLINE btreeLeaveAll(sqlite3 *db){
     p = db->aDb[i].pBt;
     if( p ) sqlite3BtreeLeave(p);
   }
+#endif
 }
 void sqlite3BtreeLeaveAll(sqlite3 *db){
   if( db->noSharedCache==0 ) btreeLeaveAll(db);
