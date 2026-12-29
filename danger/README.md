@@ -10,6 +10,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Rollback-journal admission, pending, reader drain and exclusive lock | `src/os_unix.c:unixLock` | [`vfs/rollback_lock.dg`](vfs/rollback_lock.dg) | check passes; 4 expectations pass; audit strong, 36/36 mutations closed |
 | Pager writer phases and serialized connections | `src/pager.c`, `src/btree.c` | [`pager/transition.dg`](pager/transition.dg) | check passes; 6 expectations pass; audit strong, 7/7 mutations closed |
 | WAL reader marks, writer exclusion and checkpoint bound | `src/wal.c`, `src/wal.h` | [`wal/protocol.dg`](wal/protocol.dg) | check passes; 6 expectations pass; audit strong, 38/38 mutations closed |
+| WAL restart/truncate checkpoint barrier and reader generation pins | `src/wal.c:walCheckpoint`, `walRestartHdr` | [`wal/restart_checkpoint.dg`](wal/restart_checkpoint.dg) | check passes; 6 expectations pass; audit strong, 24/24 mutations closed |
 | Shared-cache table locks and read-uncommitted exception | `src/sharedcache.c`, `src/btmutex.c` | [`shared_cache/table_locks.dg`](shared_cache/table_locks.dg) | check passes; 8 expectations pass; audit strong, 16/16 mutations closed |
 | Online backup source/destination lock order and page refresh | `src/backup.c` | [`backup/step_update.dg`](backup/step_update.dg) | check passes; 4 expectations pass; audit strong, 17/17 mutations closed |
 | Multi-B-tree lock ordering in a multi-database connection | `src/btmutex.c:sqlite3BtreeEnterAll` | [`mutex/btree_order.dg`](mutex/btree_order.dg) | check/test/audit strong, 4/4 mutations closed |
@@ -17,9 +18,11 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Connection API call serialization and close coordination | `src/main.c:sqlite3SafetyCheckOk`, `src/mutex.c`, `src/sqliteInt.h:sqlite3_mutex` | [`connection/api_mutex.dg`](connection/api_mutex.dg) | check passes; 6 expectations pass; audit strong, 47/47 mutations closed |
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
 | Worker-thread create/join ownership, result publication, and synchronous fallback | `src/threads.c:sqlite3ThreadCreate/Join`, `src/vdbesort.c:vdbeSorterJoinAll` | [`threadpool/create_join.dg`](threadpool/create_join.dg) | check passes; 8 expectations pass; audit strong, 41/41 mutations closed |
+| Incremental sorter double-buffer handoff and worker refill publication | `src/vdbesort.c:vdbeSorterRewind`, `vdbeSorterNext` | [`sorter/incr_double_buffer.dg`](sorter/incr_double_buffer.dg) | check passes; 8 expectations pass; audit strong, 29/29 mutations closed |
 | Unlock notification callback batching and wait-cycle detection | `src/notify.c:sqlite3_unlock_notify` | [`notify/unlock_notify.dg`](notify/unlock_notify.dg) | check passes; 6 expectations pass; audit strong, 28/28 mutations closed |
 | POSIX deferred close while same-process inode locks remain held | `src/os_unix.c:setPendingFd`, `closePendingFds`, `unixClose` | [`os_locks/posix_close.dg`](os_locks/posix_close.dg) | check passes; 6 expectations pass; audit strong, 26/26 mutations closed |
-| Other Unix/Windows VFS lock details, byte-range and process-lifetime interactions | `src/os_unix.c`, `src/os_win.c`, `src/os.c` | partly modeled | no OS-level implementation equivalence claim |
+| Windows pending-byte reader admission and writer gate | `src/os_win.c:winLock` | [`os_locks/windows_pending_gate.dg`](os_locks/windows_pending_gate.dg) | check passes; 6 expectations pass; audit strong, 32/32 mutations closed; proof settles all claims |
+| Other Unix VFS lock details, byte-range and process-lifetime interactions | `src/os_unix.c`, `src/os.c` | partly modeled | no OS-level implementation equivalence claim |
 
 Run every checked model together with `danger/verify-models.sh`. Set
 `DANGER=/path/to/current/danger` when the `danger` on `PATH` is older than

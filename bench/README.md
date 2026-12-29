@@ -20,19 +20,20 @@ This checkout is SQLite's upstream GitHub mirror at `eb562fa8a74a3ab103dba49b5c0
 The `danger` branch adds executable `.dg` concurrency models and their documentation. It changes no
 SQLite production files (`src`, `ext`, `tool` or `test` are identical to the upstream commit).
 
-For an initial paired run on the Apple M1 Pro, both revisions were configured with
-`./configure --disable-shared` and built with `make -j4 sqlite3 speedtest1`. The workload was
+On the Apple M1 Pro, both revisions were configured with `./configure --disable-shared` and built
+with `make -j4 sqlite3 speedtest1`. To control build-path effects, the upstream and branch binaries
+were built sequentially in the same checkout directory. The workload was
 `speedtest1 --size 25 --testset main --big-transactions`, with a fresh database per invocation.
-Twelve runs per binary were interleaved. The median SQL-reported total was **0.617 s upstream** and
-**0.573 s on `danger`**. Median wall time was **0.623 s upstream** and **0.578 s on `danger`**;
-`danger` was faster in 9 of the 12 paired rounds. Both binaries report the same SQLite source ID,
-version and compile options.
+Twelve runs per binary were interleaved. Median SQL-reported time was **0.606 s upstream** and
+**0.610 s on `danger`**. Median wall time was **0.626 s upstream** and **0.617 s on `danger`**;
+`danger` was faster in 7 of the 12 paired rounds. Both binaries report the same SQLite source ID,
+version and compile options, and their disassemblies are identical.
 
-These results do not demonstrate a runtime improvement from the Danger work: both binaries execute
-the same SQLite C implementation, and the branch changes no C engine sources. Treat the measured
-4–7% gap as run-to-run variance or build-path effects until a repeated, controlled benchmark shows
-otherwise. Danger currently checks concurrency models; it does not provide a SQL engine capable of
-running this workload. The model-checking runtime is not comparable to SQLite query runtime.
+There is no runtime winner here. SQLite production sources are identical on both revisions, and
+the compiled machine code is identical. The small timing differences vary by run and are noise.
+An earlier build from separate directories showed a larger apparent `danger` edge; the same-path
+run eliminated it. Danger currently checks concurrency models; it does not provide a SQL engine
+capable of running this workload. Model-checking time is not comparable to SQLite query runtime.
 
 To repeat with already-built binaries, pass their `speedtest1` paths:
 
