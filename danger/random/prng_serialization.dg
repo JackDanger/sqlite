@@ -1,55 +1,87 @@
 // Reduced from sqlite3_randomness() in src/random.c. Start after PRNG
-// initialization with one 64-byte ChaCha block available. Each caller asks
-// for one byte; the protected n decrement and copy must assign distinct slots.
+// initialization with 1 byte left in block 0. Two callers each ask for one
+// byte: the first consumes the final byte of block 0, and the second must
+// advance the ChaCha block counter and draw from block 1 under prng_mutex.
 
 variant drop_prng_mutex;
+variant skip_counter_increment;
 
 shared prng_mutex: Mutex<u8> = 0;
-shared bytes_remaining: u64 = 64;
-shared slot_a: u64 = 0;
-shared slot_b: u64 = 0;
+shared bytes_remaining: u64 = 1;
+shared block_counter: u64 = 0;
+shared out_a: u64 = 0;
+shared out_b: u64 = 0;
 shared done_a: bool = false;
 shared done_b: bool = false;
 shared both_observed: bool = false;
 
 proc Randomness[i in 0..2] {
-    let mut observed_n: u64 = 0;
+    let mut rem: u64 = 0;
+    let mut blk: u64 = 0;
+    let mut token: u64 = 0;
 
     if drop_prng_mutex {
-        observed_n = load bytes_remaining;
+        rem = load bytes_remaining;
         if i == 0 {
             let both = load both_observed until |value| value;
         } else {
             store both_observed = true;
         }
-        store bytes_remaining = observed_n - 1;
+        if rem == 0 {
+            blk = load block_counter + 1;
+            store block_counter = blk;
+            rem = 64;
+        } else {
+            blk = load block_counter;
+        }
+        rem = rem - 1;
+        store bytes_remaining = rem;
+        token = blk * 64 + rem;
         if i == 0 {
-            store slot_a = observed_n - 1;
+            store out_a = token;
             store done_a = true;
         } else {
-            store slot_b = observed_n - 1;
+            store out_b = token;
             store done_b = true;
         }
     } else {
         lock guard = prng_mutex {
-            observed_n = load bytes_remaining;
-            store bytes_remaining = observed_n - 1;
+            rem = load bytes_remaining;
+            if rem == 0 {
+                if !skip_counter_increment {
+                    blk = load block_counter + 1;
+                    store block_counter = blk;
+                } else {
+                    blk = load block_counter;
+                }
+                rem = 64;
+            } else {
+                blk = load block_counter;
+            }
+            rem = rem - 1;
+            store bytes_remaining = rem;
+            token = blk * 64 + rem;
             if i == 0 {
-                store slot_a = observed_n - 1;
+                store out_a = token;
                 store done_a = true;
             } else {
-                store slot_b = observed_n - 1;
+                store out_b = token;
                 store done_b = true;
             }
         }
     }
 }
 
-invariant completed_calls_get_distinct_output_bytes: !(done_a && done_b) || slot_a != slot_b;
-invariant two_calls_consume_two_bytes: !(done_a && done_b) || bytes_remaining == 62;
-invariant output_slots_track_remaining_bytes: !(done_a && done_b) || (slot_a == 63 && slot_b == 62) || (slot_a == 62 && slot_b == 63);
+invariant bytes_remaining_in_range: bytes_remaining <= 64;
+invariant block_counter_bounded: block_counter <= 1;
+invariant completed_calls_get_distinct_output_bytes: !(done_a && done_b) || out_a != out_b;
+invariant two_calls_refill_once: !(done_a && done_b) || (block_counter == 1 && bytes_remaining == 63);
+invariant output_tokens_match_blocks: !(done_a && done_b) || (out_a == 0 && out_b == 127) || (out_a == 127 && out_b == 0);
 invariant process_a_publishes_its_result: !Randomness[0].done() || done_a;
 invariant process_b_publishes_its_result: !Randomness[1].done() || done_b;
+transition block_counter_monotonic: old.block_counter <= block_counter;
+property both_callers_finish: eventually (Randomness[0].done() && Randomness[1].done());
 
 expect [] => pass;
 expect [drop_prng_mutex] => violates completed_calls_get_distinct_output_bytes;
+expect [skip_counter_increment] => violates two_calls_refill_once;

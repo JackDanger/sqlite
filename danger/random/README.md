@@ -15,6 +15,7 @@ This abstraction does not model PRNG seeding, ChaCha20 rounds, entropy-source
 behavior, requests larger than one byte, or the mutex provider implementation.
 It establishes the buffer-consumption serialization contract only.
 
-With Danger `67401ecc9d262cfc8d0d20a319c2fedba9de1c29`, `check` settled 9
-claims, `test` passed 4/4 cases, and `audit` was strong with 22/22 generated
-mutations closed.
+With the strengthened refill/counter model, `check` settles all claims,
+`test` passes 6/6 cases, and `audit` is strong with 32/32 generated
+mutations closed. `danger_randomness` in `danger/native/lib.dg` implements
+the ChaCha20 block function and serialized buffer cursor in Danger.

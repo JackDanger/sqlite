@@ -596,3 +596,87 @@ pub unsafe extern "C" fn danger_heap_alarm(
     }
     1
 }
+
+// Mirrors sqlite3PrngType. Protected by SQLITE_MUTEX_STATIC_PRNG.
+#[repr(C)]
+pub struct PrngState {
+    s: [u32; 16],
+    out: [u8; 64],
+    n: u8,
+}
+unsafe extern "C" {
+    fn danger_os_randomness(dst: *mut u8, n: i32);
+}
+#[inline(always)]
+fn qr(x: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    x[a] = x[a].wrapping_add(x[b]); x[d] ^= x[a]; x[d] = x[d].rotate_left(16);
+    x[c] = x[c].wrapping_add(x[d]); x[b] ^= x[c]; x[b] = x[b].rotate_left(12);
+    x[a] = x[a].wrapping_add(x[b]); x[d] ^= x[a]; x[d] = x[d].rotate_left(8);
+    x[c] = x[c].wrapping_add(x[d]); x[b] ^= x[c]; x[b] = x[b].rotate_left(7);
+}
+#[inline(never)]
+fn chacha_block(out: &mut [u8; 64], input: &[u32; 16]) {
+    let mut x = *input;
+    let mut i = 0;
+    while i < 10 {
+        qr(&mut x, 0, 4, 8, 12);
+        qr(&mut x, 1, 5, 9, 13);
+        qr(&mut x, 2, 6, 10, 14);
+        qr(&mut x, 3, 7, 11, 15);
+        qr(&mut x, 0, 5, 10, 15);
+        qr(&mut x, 1, 6, 11, 12);
+        qr(&mut x, 2, 7, 8, 13);
+        qr(&mut x, 3, 4, 9, 14);
+        i += 1;
+    }
+    let mut j = 0;
+    while j < 16 {
+        let word = x[j].wrapping_add(input[j]).to_ne_bytes();
+        let off = j * 4;
+        out[off] = word[0];
+        out[off + 1] = word[1];
+        out[off + 2] = word[2];
+        out[off + 3] = word[3];
+        j += 1;
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_randomness(
+    mutex: *mut c_void, state: *mut PrngState, mut n: i32, mut buf: *mut u8,
+) {
+    danger_sqlite_enter(mutex);
+    if n <= 0 || buf.is_null() {
+        (*state).s[0] = 0;
+        danger_sqlite_leave(mutex);
+        return;
+    }
+    if (*state).s[0] == 0 {
+        (*state).s[0] = 0x61707865;
+        (*state).s[1] = 0x3320646e;
+        (*state).s[2] = 0x79622d32;
+        (*state).s[3] = 0x6b206574;
+        danger_os_randomness((*state).s.as_mut_ptr().add(4).cast::<u8>(), 44);
+        (*state).s[15] = (*state).s[12];
+        (*state).s[12] = 0;
+        (*state).n = 0;
+    }
+    debug_assert!((*state).n <= 64);
+    loop {
+        let rem = (*state).n as i32;
+        if n <= rem {
+            let start = (rem - n) as usize;
+            std::ptr::copy_nonoverlapping((*state).out.as_ptr().add(start), buf, n as usize);
+            (*state).n = (rem - n) as u8;
+            break;
+        }
+        if rem > 0 {
+            std::ptr::copy_nonoverlapping((*state).out.as_ptr(), buf, rem as usize);
+            n -= rem;
+            buf = buf.add(rem as usize);
+        }
+        (*state).s[12] = (*state).s[12].wrapping_add(1);
+        chacha_block(&mut (*state).out, &(*state).s);
+        (*state).n = 64;
+    }
+    danger_sqlite_leave(mutex);
+}

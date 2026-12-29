@@ -15,15 +15,33 @@ for c in core os access heap global alloc std; do
 done
 # --lib roots zero-argument functions. Reference each export for reachability.
 cp danger/native/lib.dg "$out/registry.rs"
-echo 'pub fn exports() -> usize { danger_heap_alarm as usize ^ danger_mem_lock as usize ^ danger_mem_unlink as usize ^ danger_merge_swap as usize ^ danger_start_worker as usize ^ danger_join_worker as usize ^ danger_join_all as usize ^ danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
+echo 'pub fn exports() -> usize { danger_randomness as usize ^ danger_heap_alarm as usize ^ danger_mem_lock as usize ^ danger_mem_unlink as usize ^ danger_merge_swap as usize ^ danger_start_worker as usize ^ danger_join_worker as usize ^ danger_join_all as usize ^ danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
 "$t/bin/rattle" mir --crate-name registry --no-debug-assertions registry --library-crates core,os,access,heap,global,alloc,std "${args[@]}" --output "$out/registry.rtm" "$out/registry.rs"
 "$emit" emit --hosted --lib --crate registry --target aarch64 --output "$out/registry.ll" "${mir[@]}" "$out/registry.rtm"
 # Publish only scalar/pointer C signatures. Keep all implementation helpers internal.
 python3 - "$out/registry.ll" <<'PY'
-import os, pathlib, re, sys
+import os, pathlib, re, subprocess, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
+# Match host clang's target triple, datalayout, and CPU/features so LTO can
+# inline freely across the C/Danger boundary and emit native arm64 instructions.
+probe = subprocess.check_output(
+    ['clang', '-x', 'c', '-O2', '-S', '-emit-llvm', '-', '-o', '-'],
+    input='void f(void){}\n', text=True
+)
+for pat in (r'^target datalayout = .*$', r'^target triple = .*$'):
+    m = re.search(pat, probe, re.M)
+    if m:
+        s = re.sub(pat, m.group(0), s, count=1, flags=re.M)
+cpu = re.search(r'"target-cpu"="[^"]*"', probe)
+feat = re.search(r'"target-features"="[^"]*"', probe)
+if cpu and feat:
+    s = s.replace(
+        'attributes #0 = { nounwind "probe-stack"="inline-asm" }',
+        f'attributes #0 = {{ nounwind "frame-pointer"="non-leaf" "probe-stack"="__chkstk_darwin" {cpu.group(0)} {feat.group(0)} }}'
+    )
 for name, result, params in [
+    ('randomness','void',['ptr','ptr','i32','ptr']),
     ('heap_alarm','i32',['ptr','ptr','i32','i32']),
     ('mem_lock','i32',['ptr']*3+['i32','i32']), ('mem_unlink','i32',['ptr','ptr','i32','i32']),
     ('merge_swap','i32',['ptr','ptr','i64','ptr']),

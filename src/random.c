@@ -28,6 +28,17 @@ static SQLITE_WSD struct sqlite3PrngType {
 } sqlite3Prng;
 
 
+#ifdef SQLITE_DANGER
+extern void danger_randomness(void*, void*, int, unsigned char*);
+void danger_os_randomness(unsigned char *dst, int n){
+  sqlite3_vfs *pVfs = sqlite3_vfs_find(0);
+  if( NEVER(pVfs==0) ){
+    memset(dst, 0, n);
+  }else{
+    sqlite3OsRandomness(pVfs, n, (char*)dst);
+  }
+}
+#else
 /* The RFC-7539 ChaCha20 block function
 */
 #define ROTL(a,b) (((a) << (b)) | ((a) >> (32 - (b))))
@@ -52,6 +63,7 @@ static void chacha_block(u32 *out, const u32 *in){
   }
   for(i=0; i<16; i++) out[i] = x[i]+in[i];
 }
+#endif
 
 /*
 ** Return N random bytes.
@@ -84,6 +96,13 @@ void sqlite3_randomness(int N, void *pBuf){
   mutex = sqlite3MutexAlloc(SQLITE_MUTEX_STATIC_PRNG);
 #endif
 
+#ifdef SQLITE_DANGER
+#if SQLITE_THREADSAFE
+  danger_randomness(mutex, &wsdPrng, N, zBuf);
+#else
+  danger_randomness(0, &wsdPrng, N, zBuf);
+#endif
+#else
   sqlite3_mutex_enter(mutex);
   if( N<=0 || pBuf==0 ){
     wsdPrng.s[0] = 0;
@@ -127,6 +146,7 @@ void sqlite3_randomness(int N, void *pBuf){
     wsdPrng.n = 64;
   }
   sqlite3_mutex_leave(mutex);
+#endif
 }
 
 #ifndef SQLITE_UNTESTABLE

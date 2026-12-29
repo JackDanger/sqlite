@@ -292,3 +292,13 @@ a low soft threshold. With release MIR and LLVM LTO on M1 Pro, 24 pairs
 gave 35.23 ms upstream and 35.74 ms with Danger. Danger won ten pairs.
 The [separate limit diagnostic](../danger/allocator/README.md) forces the
 stale usage interleaving and is excluded from these timings.
+
+## PRNG and host target LTO matching
+
+`bench/random.c` checks bit-for-bit identical ChaCha20 output against a
+fixed-seed VFS (digest `162092eb293082dc`), then runs four threads each
+drawing 60,000 mixed-size random buffers. Matching host clang's LLVM
+`target datalayout`, `target triple`, `target-cpu` and `target-features`
+in `bench/registry-llvm.sh` enables cross-language LTO inlining both ways.
+With `chacha_block` outlined, 16 alternating pairs on M1 Pro gave
+55.66 ms upstream and 55.47 ms with Danger (Danger won 10/16 pairs).
