@@ -20,6 +20,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Recursive mutex owner depth and try-lock exclusion | `src/mutex_unix.c:pthreadMutexTry/Leave`, `src/mutex_w32.c:winMutexTry/Leave`, `src/mutex.c` | [`mutex/recursive_contract.dg`](mutex/recursive_contract.dg) | check passes; 6 expectations pass; audit strong, 74/74 mutations closed; 2 scheduler-barrier accepts |
 | Connection API call serialization and close coordination | `src/main.c:sqlite3SafetyCheckOk`, `src/mutex.c`, `src/sqliteInt.h:sqlite3_mutex` | [`connection/api_mutex.dg`](connection/api_mutex.dg) | check passes; 6 expectations pass; audit strong, 47/47 mutations closed |
 | Heap alarm unlock and hard-limit recheck | `src/malloc.c:sqlite3MallocAlarm`, `mallocWithAlarm` | [`allocator/hard_limit_alarm.dg`](allocator/hard_limit_alarm.dg) | check passes; 4 expectations pass; audit strong, 18/18 mutations closed; 3 abstraction accepts; proof settles all claims |
+| Global PRNG output buffer cursor serialization | `src/random.c:sqlite3_randomness` | [`random/prng_serialization.dg`](random/prng_serialization.dg) | check passes; 4 expectations pass; audit strong, 22/22 mutations closed |
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
 | Worker-thread create/join ownership, result publication, and synchronous fallback | `src/threads.c:sqlite3ThreadCreate/Join`, `src/vdbesort.c:vdbeSorterJoinAll` | [`threadpool/create_join.dg`](threadpool/create_join.dg) | check passes; 8 expectations pass; audit strong, 41/41 mutations closed |
 | Incremental sorter double-buffer handoff and worker refill publication | `src/vdbesort.c:vdbeSorterRewind`, `vdbeSorterNext` | [`sorter/incr_double_buffer.dg`](sorter/incr_double_buffer.dg) | check passes; 8 expectations pass; audit strong, 29/29 mutations closed |
@@ -41,8 +42,7 @@ An independent source review found these core areas still unmodeled:
   `src/main.c`, `src/vdbeapi.c` and `src/util.c`.
 - Named shared in-memory database open/close and final-removal coordination in
   `src/memdb.c`.
-- Global PRNG serialization in `src/random.c` and automatic extension registry
-  mutation/iteration in `src/loadext.c`.
+- Automatic extension registry mutation/iteration in `src/loadext.c`.
 - POSIX inode lock promotion, downgrade and release paths in `src/os_unix.c`.
 - Shared status and memory accounting in `src/status.c`.
 
