@@ -1,0 +1,55 @@
+// Sources: src/vdbesort.c:vdbeIncrBgPopulate and vdbePmaReaderIncrMergeInit.
+// The reader owns aFile[0], and the worker fills aFile[1].
+variant skip_ready_wait;
+variant write_into_read_buffer;
+variant report_eof_early;
+
+shared request: Atomic<bool> = false;
+shared ready: Atomic<bool> = false;
+shared eof: Atomic<bool> = false;
+shared chunks: [Atomic<u64>; 2] = [11, 0];
+shared active: Atomic<usize> = 0;
+shared observed: Atomic<u64> = 0;
+shared read_done: Atomic<bool> = false;
+
+proc refill_worker {
+    let started = load request until |v| v;
+    if started {
+        if write_into_read_buffer {
+            store chunks[0] = 29;
+        } else {
+            store chunks[1] = 29;
+        }
+        if report_eof_early {
+            store eof = true;
+        }
+        store ready = true;
+    }
+}
+
+proc reader {
+    // Read the current buffer while the worker fills the other one.
+    let first = load chunks[0];
+    store observed = first;
+    store request = true;
+    if !skip_ready_wait {
+        let filled = load ready until |v| v;
+    }
+    store active = 1;
+    let second = load chunks[1];
+    store observed = second;
+    store read_done = true;
+}
+
+invariant reader_sees_complete_chunks: !reader[0].done() || (observed == 29 && chunks[0] == 11);
+invariant reader_swaps_after_refill: !reader[0].done() || active == 1 && ready;
+invariant reader_does_not_consume_empty_chunk: !(request && observed == 0);
+invariant completion_publishes_chunk: !read_done || observed == 29;
+invariant workers_finish_after_consumption: !(refill_worker[0].done() && reader[0].done()) || read_done;
+invariant eof_follows_refill: !eof || ready;
+property reader_finishes: eventually reader[0].done();
+
+expect [] => pass;
+expect [skip_ready_wait] => violates reader_does_not_consume_empty_chunk;
+expect [write_into_read_buffer] => violates reader_does_not_consume_empty_chunk;
+expect [report_eof_early] => violates eof_follows_refill;
