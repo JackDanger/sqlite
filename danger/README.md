@@ -15,7 +15,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Multi-B-tree lock ordering in a multi-database connection | `src/btmutex.c:sqlite3BtreeEnterAll` | [`mutex/btree_order.dg`](mutex/btree_order.dg) | check/test/audit strong, 4/4 mutations closed |
 | Multi-B-tree mutex acquisition order | `src/btmutex.c:sqlite3BtreeEnterAll` | [`mutex/btree_order.dg`](mutex/btree_order.dg) | check passes; 4 expectations pass; audit strong, 4/4 mutations closed |
 | Global and per-connection mutex behavior, recursive enter ordering | `src/mutex*.c`, `src/btmutex.c`, `src/main.c` | not yet modeled | — |
-| Page-cache coordination and shrink/purge | `src/pcache1.c`, `src/pcache.c` | not yet modeled | — |
+| Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
 | Unlock notification and deadlock detection | `src/notify.c` | not yet modeled | — |
 | Unix and Windows VFS locking details, including process lifetime and byte-range interactions | `src/os_unix.c`, `src/os_win.c`, `src/os.c` | partially abstracted by the rollback model | no OS-level implementation equivalence claim |
 
