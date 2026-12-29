@@ -1140,7 +1140,14 @@ static int sqlite3UInt64ToText(u64 v, char *zOut){
 **
 ** The caller must ensure that zOut[] is at least 21 bytes in size.
 */
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+extern int danger_int64_to_text(i64 v, char *zOut);
+#endif
+
 int sqlite3Int64ToText(i64 v, char *zOut){
+#if defined(SQLITE_DANGER) && defined(SQLITE_ASCII)
+  return danger_int64_to_text(v, zOut);
+#else
   int i;
   u64 x;
   union {
@@ -1176,6 +1183,7 @@ int sqlite3Int64ToText(i64 v, char *zOut){
   if( v<0 ) u.a[--i] = '-';
   memcpy(zOut, &u.a[i], sizeof(u.a)-i);
   return sizeof(u.a)-1-i;
+#endif
 }
 
 /*

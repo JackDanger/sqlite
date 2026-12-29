@@ -214,6 +214,13 @@ static char *printfTempBuf(sqlite3_str *pAccum, sqlite3_int64 n){
 static void sqlite3StrAppend64(sqlite3_str *p, const char *z, i64 N);
 static void sqlite3StrAppendchar64(sqlite3_str *p, i64 N, char c);
 
+#ifdef SQLITE_DANGER
+extern i64 danger_printf_int(
+  u64 longvalue, u8 base, const char *cset, int isOrdinal,
+  i64 precision, u8 cThousand, u8 prefix, const char *altPrefix, char *outEnd
+);
+#endif
+
 /*
 ** Render a string given by "fmt" into the StrAccum object.
 */
@@ -514,6 +521,15 @@ void sqlite3_str_vappendf(
           nOut = (int)n;
         }
         bufpt = &zOut[nOut-1];
+#ifdef SQLITE_DANGER
+        length = danger_printf_int(
+          longvalue, infop->base, &aDigits[infop->charset],
+          xtype==etORDINAL, precision, (u8)cThousand, (u8)prefix,
+          (flag_alternateform && infop->prefix) ? &aPrefix[infop->prefix] : 0,
+          bufpt
+        );
+        bufpt -= length;
+#else
         if( xtype==etORDINAL ){
           static const char zOrd[] = "thstndrd";
           int x = (int)(longvalue % 10);
@@ -561,6 +577,7 @@ void sqlite3_str_vappendf(
           for(; (x=(*pre))!=0; pre++) *(--bufpt) = x;
         }
         length = &zOut[nOut-1] - bufpt;
+#endif
         break;
       case etFLOAT:
       case etEXP:

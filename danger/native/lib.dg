@@ -5300,3 +5300,230 @@ pub unsafe extern "C" fn danger_where_sorting_cost(
     let est = if n_row <= 10 { 0 } else { danger_logest(n_row as u64) - 33 };
     r_sort_cost + est
 }
+
+// =========================================================================
+// Wave 9: Int64->text formatting, printf integer/radix/ordinal/thousands
+//         kernel, WhereOrSet/WhereMaskSet/whereRangeAdjust query planner
+// =========================================================================
+
+const DIGIT_PAIRS: [u8; 200] = *b"\
+00010203040506070809\
+10111213141516171819\
+20212223242526272829\
+30313233343536373839\
+40414243444546474849\
+50515253545556575859\
+60616263646566676869\
+70717273747576777879\
+80818283848586878889\
+90919293949596979899";
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_int64_to_text(v: i64, z_out: *mut u8) -> i32 {
+    if v == 0 {
+        *z_out = b'0';
+        *z_out.add(1) = 0;
+        return 1;
+    }
+    let mut x: u64 = if v > 0 {
+        v as u64
+    } else if v == i64::MIN {
+        1u64 << 63
+    } else {
+        (-v) as u64
+    };
+    let mut buf = [0u8; 22];
+    let bp = buf.as_mut_ptr();
+    let pairs = DIGIT_PAIRS.as_ptr();
+    let mut i = 21usize;
+    *bp.add(i) = 0;
+    while x >= 10 {
+        let kk = ((x % 100) as usize) * 2;
+        i -= 2;
+        *bp.add(i) = *pairs.add(kk);
+        *bp.add(i + 1) = *pairs.add(kk + 1);
+        x /= 100;
+    }
+    if x != 0 {
+        i -= 1;
+        *bp.add(i) = (x as u8) + b'0';
+    }
+    if v < 0 {
+        i -= 1;
+        *bp.add(i) = b'-';
+    }
+    let len = 21 - i;
+    std::ptr::copy_nonoverlapping(bp.add(i), z_out, len + 1);
+    len as i32
+}
+
+const ORD_SUFFIX: [u8; 8] = *b"thstndrd";
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_printf_int(
+    mut longvalue: u64,
+    base: u8,
+    cset: *const u8,
+    is_ordinal: i32,
+    precision: i64,
+    c_thousand: u8,
+    prefix: u8,
+    alt_prefix: *const u8,
+    out_end: *mut u8,
+) -> i64 {
+    if base < 2 {
+        return 0;
+    }
+    let mut bufpt = out_end;
+    if is_ordinal != 0 {
+        let mut x = (longvalue % 10) as usize;
+        if x >= 4 || ((longvalue / 10) % 10) == 1 {
+            x = 0;
+        }
+        let ord = ORD_SUFFIX.as_ptr();
+        bufpt = bufpt.sub(1);
+        *bufpt = *ord.add(x * 2 + 1);
+        bufpt = bufpt.sub(1);
+        *bufpt = *ord.add(x * 2);
+    }
+    let b = base as u64;
+    loop {
+        bufpt = bufpt.sub(1);
+        *bufpt = *cset.add((longvalue % b) as usize);
+        longvalue /= b;
+        if longvalue == 0 {
+            break;
+        }
+    }
+    let mut length = (out_end as usize - bufpt as usize) as i64;
+    if precision > length {
+        let nn = (precision - length) as usize;
+        bufpt = bufpt.sub(nn);
+        std::ptr::write_bytes(bufpt, b'0', nn);
+        length = precision;
+    }
+    if c_thousand != 0 {
+        let mut nn = (length - 1) / 3;
+        let mut ix = (length - 1) % 3 + 1;
+        bufpt = bufpt.sub(nn as usize);
+        let mut ii = 0usize;
+        while nn > 0 {
+            *bufpt.add(ii) = *bufpt.add(ii + (nn as usize));
+            ix -= 1;
+            if ix == 0 {
+                ii += 1;
+                *bufpt.add(ii) = c_thousand;
+                nn -= 1;
+                ix = 3;
+            }
+            ii += 1;
+        }
+    }
+    if prefix != 0 {
+        bufpt = bufpt.sub(1);
+        *bufpt = prefix;
+    }
+    if !alt_prefix.is_null() {
+        let mut pre = alt_prefix;
+        loop {
+            let x = *pre;
+            if x == 0 {
+                break;
+            }
+            bufpt = bufpt.sub(1);
+            *bufpt = x;
+            pre = pre.add(1);
+        }
+    }
+    (out_end as usize - bufpt as usize) as i64
+}
+
+#[repr(C)]
+pub struct WhereOrCost {
+    prereq: u64,
+    r_run: i16,
+    n_out: i16,
+    _pad: u32,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_where_or_insert(
+    p_n: *mut u16,
+    a_cost: *mut WhereOrCost,
+    max_n: u16,
+    prereq: u64,
+    r_run: i16,
+    n_out: i16,
+) -> i32 {
+    let cur_n = *p_n as usize;
+    let mut i = 0usize;
+    let mut target: *mut WhereOrCost = std::ptr::null_mut();
+    while i < cur_n {
+        let p = a_cost.add(i);
+        if r_run <= (*p).r_run && (prereq & (*p).prereq) == prereq {
+            target = p;
+            break;
+        }
+        if (*p).r_run <= r_run && ((*p).prereq & prereq) == (*p).prereq {
+            return 0;
+        }
+        i += 1;
+    }
+    if target.is_null() {
+        if cur_n < (max_n as usize) {
+            target = a_cost.add(cur_n);
+            *p_n = (cur_n + 1) as u16;
+        } else {
+            let mut worst = a_cost;
+            let mut j = 1usize;
+            while j < cur_n {
+                let cand = a_cost.add(j);
+                if (*worst).r_run < (*cand).r_run {
+                    worst = cand;
+                }
+                j += 1;
+            }
+            if (*worst).r_run <= r_run {
+                return 0;
+            }
+            target = worst;
+        }
+        (*target).n_out = n_out;
+    }
+    (*target).prereq = prereq;
+    (*target).r_run = r_run;
+    if (*target).n_out > n_out {
+        (*target).n_out = n_out;
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_where_get_mask(n: i32, ix: *const i32, i_cursor: i32) -> u64 {
+    if *ix == i_cursor {
+        return 1;
+    }
+    let mut i = 1i32;
+    while i < n {
+        if *ix.add(i as usize) == i_cursor {
+            return 1u64 << (i as u32);
+        }
+        i += 1;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_where_range_adjust(
+    truth_prob: i16,
+    wt_flags: u16,
+    n_new: i16,
+) -> i16 {
+    if truth_prob <= 0 {
+        n_new + truth_prob
+    } else if (wt_flags & 0x0080) == 0 {
+        n_new - 20
+    } else {
+        n_new
+    }
+}

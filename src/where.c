@@ -218,12 +218,23 @@ static void whereOrMove(WhereOrSet *pDest, WhereOrSet *pSrc){
 ** appended, or it might be discarded.  Do whatever is the right thing
 ** so that pSet keeps the N_OR_COST best entries seen so far.
 */
+#ifdef SQLITE_DANGER
+extern int danger_where_or_insert(
+  u16 *pN, WhereOrCost *aCost, u16 maxN, Bitmask prereq, LogEst rRun, LogEst nOut
+);
+extern Bitmask danger_where_get_mask(int n, const int *ix, int iCursor);
+extern LogEst danger_where_range_adjust(LogEst truthProb, u16 wtFlags, LogEst nNew);
+#endif
+
 static int whereOrInsert(
   WhereOrSet *pSet,      /* The WhereOrSet to be updated */
   Bitmask prereq,        /* Prerequisites of the new entry */
   LogEst rRun,           /* Run-cost of the new entry */
   LogEst nOut            /* Number of outputs for the new entry */
 ){
+#ifdef SQLITE_DANGER
+  return danger_where_or_insert(&pSet->n, pSet->a, N_OR_COST, prereq, rRun, nOut);
+#else
   u16 i;
   WhereOrCost *p;
   for(i=pSet->n, p=pSet->a; i>0; i--, p++){
@@ -251,6 +262,7 @@ whereOrInsert_done:
   p->rRun = rRun;
   if( p->nOut>nOut ) p->nOut = nOut;
   return 1;
+#endif
 }
 
 /*
@@ -258,6 +270,12 @@ whereOrInsert_done:
 ** iCursor is not in the set.
 */
 Bitmask sqlite3WhereGetMask(WhereMaskSet *pMaskSet, int iCursor){
+#ifdef SQLITE_DANGER
+  assert( pMaskSet->n<=(int)sizeof(Bitmask)*8 );
+  assert( pMaskSet->n>0 || pMaskSet->ix[0]<0 );
+  assert( iCursor>=-1 );
+  return danger_where_get_mask(pMaskSet->n, pMaskSet->ix, iCursor);
+#else
   int i;
   assert( pMaskSet->n<=(int)sizeof(Bitmask)*8 );
   assert( pMaskSet->n>0 || pMaskSet->ix[0]<0 );
@@ -271,6 +289,7 @@ Bitmask sqlite3WhereGetMask(WhereMaskSet *pMaskSet, int iCursor){
     }
   }
   return 0;
+#endif
 }
 
 /* Allocate memory that is automatically freed when pWInfo is freed.
@@ -2007,6 +2026,10 @@ static int whereKeyStats(
 ** has a likelihood of 0.50, and any other term a likelihood of 0.25.
 */
 static LogEst whereRangeAdjust(WhereTerm *pTerm, LogEst nNew){
+#ifdef SQLITE_DANGER
+  if( pTerm==0 ) return nNew;
+  return danger_where_range_adjust(pTerm->truthProb, pTerm->wtFlags, nNew);
+#else
   LogEst nRet = nNew;
   if( pTerm ){
     if( pTerm->truthProb<=0 ){
@@ -2016,6 +2039,7 @@ static LogEst whereRangeAdjust(WhereTerm *pTerm, LogEst nNew){
     }
   }
   return nRet;
+#endif
 }
 
 
