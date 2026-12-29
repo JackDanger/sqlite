@@ -25,8 +25,11 @@ Run every checked model together with `danger/verify-models.sh`. Set
 `DANGER=/path/to/current/danger` when the `danger` on `PATH` is older than
 the current language features.
 
-The source scan found direct synchronization or lock-operation references in
-86 top-level `src/` files. This table names the protocol areas currently
+A literal scan for mutex, B-tree, pager, WAL, VFS-lock, pthread, and atomic
+operation names found candidates in 86 files across `src/` and `ext/`. The
+[path inventory](sqlite-concurrency-source-candidates.txt) makes that scan
+reviewable; it is a search aid, not proof that the list is exhaustive. This
+table names the protocol areas currently
 covered or planned. It is not evidence that every concurrent path in those
 files has been modeled. The eventual runtime comparison needs a Danger SQLite
 engine that can execute the same SQL workload as the upstream C engine.
