@@ -1014,7 +1014,7 @@ pub unsafe extern "C" fn danger_get_varint32(p: *const u8, v: *mut u32) -> u8 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_varint_len(v: u64) -> i32 {
-    ((70 - (v | 1).leading_zeros()) / 7) as i32
+    sqlite_varint_len(v)
 }
 
 // Generic SQLite case-insensitive string hash table (src/hash.c, 64-bit ASCII).
@@ -2526,17 +2526,13 @@ const MEM_EPHEM: u16 = 0x4000;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_vdbe_serial_type_len(serial_type: u32) -> u32 {
-    if serial_type >= 128 {
-        (serial_type - 12) >> 1
-    } else {
-        *SMALL_TYPE_SIZES.as_ptr().add(serial_type as usize) as u32
-    }
+    sqlite_vdbe_serial_type_len(serial_type)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_vdbe_one_byte_serial_type_len(serial_type: u8) -> u8 {
     debug_assert!(serial_type < 128);
-    *SMALL_TYPE_SIZES.as_ptr().add((serial_type & 0x7f) as usize)
+    sqlite_vdbe_one_byte_serial_type_len(serial_type)
 }
 
 #[unsafe(no_mangle)]
@@ -3361,12 +3357,12 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_wal_hash(i_page: u32) -> i32 {
-    (i_page.wrapping_mul(WAL_HASHTABLE_HASH_1) & ((WAL_HASHTABLE_NSLOT - 1) as u32)) as i32
+    sqlite_wal_hash(i_page)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_wal_frame_page(i_frame: u32) -> i32 {
-    ((i_frame.wrapping_add(WAL_HASHTABLE_NPAGE - WAL_HASHTABLE_NPAGE_ONE - 1)) >> 12) as i32
+    sqlite_wal_frame_page(i_frame)
 }
 
 #[unsafe(no_mangle)]
@@ -4369,15 +4365,7 @@ pub unsafe extern "C" fn danger_json_convert_integer(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_date_days_of_month(y: i32, m: i32) -> i32 {
-    if m >= 0 && m < 32 && ((1u32 << (m as u32)) & 0x15aa) != 0 {
-        31
-    } else if m != 2 {
-        30
-    } else if (y % 4) == 0 && ((y % 100) != 0 || (y % 400) == 0) {
-        29
-    } else {
-        28
-    }
+    sqlite_date_days_of_month(y, m)
 }
 
 #[unsafe(no_mangle)]
@@ -5008,9 +4996,8 @@ pub unsafe extern "C" fn danger_str_ihash(mut z: *const u8) -> u8 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn danger_hex_to_int(mut h: i32) -> u8 {
-    h += 9 * (1 & (h >> 6));
-    (h & 0xf) as u8
+pub unsafe extern "C" fn danger_hex_to_int(h: i32) -> u8 {
+    sqlite_hex_to_int(h)
 }
 
 #[unsafe(no_mangle)]
@@ -5111,15 +5098,7 @@ const LOGEST_ADD_TBL: [u8; 32] = [
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_logest_add(a: i16, b: i16) -> i16 {
-    if a >= b {
-        if a > b + 49 { return a; }
-        if a > b + 31 { return a + 1; }
-        a + (*LOGEST_ADD_TBL.as_ptr().add((a - b) as usize) as i16)
-    } else {
-        if b > a + 49 { return b; }
-        if b > a + 31 { return b + 1; }
-        b + (*LOGEST_ADD_TBL.as_ptr().add((b - a) as usize) as i16)
-    }
+    sqlite_logest_add(a, b) as i16
 }
 
 const LOGEST_A: [i16; 8] = [0, 2, 3, 5, 6, 7, 8, 9];
@@ -5519,11 +5498,5 @@ pub unsafe extern "C" fn danger_where_range_adjust(
     wt_flags: u16,
     n_new: i16,
 ) -> i16 {
-    if truth_prob <= 0 {
-        n_new + truth_prob
-    } else if (wt_flags & 0x0080) == 0 {
-        n_new - 20
-    } else {
-        n_new
-    }
+    sqlite_where_range_adjust(truth_prob, wt_flags, n_new) as i16
 }

@@ -1,0 +1,157 @@
+// Formally verified SQLite core kernels with SMT contracts (`#[requires]` / `#[ensures]`).
+//
+// At build time, `bench/registry-llvm.sh` runs:
+//   danger check danger/native/contracts.rs --prove --output <out>/contracts_elided.rs
+//
+// Danger's SMT verifier proves every function's postcondition and arithmetic safety
+// for all inputs, and Danger's AnTT-verified release elision pass (`elide.rs`,
+// backed by `proofs/src/ContractElision.antt`) soundly lowers checked arithmetic
+// into unchecked/wrapping operations before `rattle mir` + `mir-llvm` LTO compilation.
+
+#[ensures(|r| r >= 0 && r < 8192)]
+pub fn sqlite_wal_hash(i_page: u32) -> i32 {
+    let prod: u64 = (i_page as u64) * 383;
+    (prod & 8191) as i32
+}
+
+#[ensures(|r| r >= 0 && r <= 1048576)]
+pub fn sqlite_wal_frame_page(i_frame: u32) -> i32 {
+    let shifted: u64 = ((i_frame as u64) + 33) >> 12;
+    shifted as i32
+}
+
+#[ensures(|r| r <= 2147483642)]
+pub fn sqlite_vdbe_serial_type_len(serial_type: u32) -> u32 {
+    if serial_type >= 12 {
+        (serial_type - 12) >> 1
+    } else if serial_type == 0 || serial_type >= 8 {
+        0
+    } else if serial_type <= 4 {
+        serial_type
+    } else if serial_type == 5 {
+        6
+    } else {
+        8
+    }
+}
+
+#[ensures(|r| r <= 57)]
+pub fn sqlite_vdbe_one_byte_serial_type_len(serial_type: u8) -> u8 {
+    let st: u32 = (serial_type & 0x7f) as u32;
+    if st >= 12 {
+        ((st - 12) >> 1) as u8
+    } else if st == 0 || st >= 8 {
+        0
+    } else if st <= 4 {
+        st as u8
+    } else if st == 5 {
+        6
+    } else {
+        8
+    }
+}
+
+#[ensures(|r| r <= 15)]
+pub fn sqlite_hex_to_int(h: i32) -> u8 {
+    let x: u32 = (h & 0xff) as u32;
+    let bit: u32 = 1 & (x >> 6);
+    let adj: u32 = x + bit * 9;
+    (adj & 0xf) as u8
+}
+
+#[ensures(|r| r >= 1 && r <= 9)]
+pub fn sqlite_varint_len(v: u64) -> i32 {
+    if v < 0x80 {
+        1
+    } else if v < 0x4000 {
+        2
+    } else if v < 0x200000 {
+        3
+    } else if v < 0x10000000 {
+        4
+    } else if v < 0x800000000 {
+        5
+    } else if v < 0x40000000000 {
+        6
+    } else if v < 0x2000000000000 {
+        7
+    } else if v < 0x100000000000000 {
+        8
+    } else {
+        9
+    }
+}
+
+#[ensures(|r| r == 28 || r == 29 || r == 30 || r == 31)]
+pub fn sqlite_date_days_of_month(y: i32, m: i32) -> i32 {
+    if m == 1 || m == 3 || m == 5 || m == 7 || m == 8 || m == 10 || m == 12 {
+        31
+    } else if m != 2 {
+        30
+    } else if (y % 4) == 0 && ((y % 100) != 0 || (y % 400) == 0) {
+        29
+    } else {
+        28
+    }
+}
+
+#[requires(diff >= 0 && diff <= 31)]
+#[ensures(|r| r >= 2 && r <= 10)]
+fn logest_add_delta(diff: i32) -> i32 {
+    if diff <= 1 {
+        10
+    } else if diff <= 3 {
+        9
+    } else if diff <= 5 {
+        8
+    } else if diff <= 8 {
+        7
+    } else if diff <= 11 {
+        6
+    } else if diff <= 14 {
+        5
+    } else if diff <= 18 {
+        4
+    } else if diff <= 24 {
+        3
+    } else {
+        2
+    }
+}
+
+#[ensures(|r| r >= (a as i32) && r >= (b as i32))]
+pub fn sqlite_logest_add(a: i16, b: i16) -> i32 {
+    let ai: i32 = a as i32;
+    let bi: i32 = b as i32;
+    if ai >= bi {
+        let diff: i32 = ai - bi;
+        if diff > 49 {
+            ai
+        } else if diff > 31 {
+            ai + 1
+        } else {
+            ai + logest_add_delta(diff)
+        }
+    } else {
+        let diff: i32 = bi - ai;
+        if diff > 49 {
+            bi
+        } else if diff > 31 {
+            bi + 1
+        } else {
+            bi + logest_add_delta(diff)
+        }
+    }
+}
+
+#[ensures(|r| r <= (n_new as i32))]
+pub fn sqlite_where_range_adjust(truth_prob: i16, wt_flags: u16, n_new: i16) -> i32 {
+    let n: i32 = n_new as i32;
+    if truth_prob <= 0 {
+        n + (truth_prob as i32)
+    } else if (wt_flags & 0x0080) == 0 {
+        n - 20
+    } else {
+        n
+    }
+}
