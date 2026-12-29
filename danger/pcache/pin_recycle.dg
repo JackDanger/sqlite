@@ -1,0 +1,47 @@
+// Source: src/pcache1.c, PAGE_IS_PINNED, pcache1Unpin, pcache1FetchWithMutex,
+// pcache1TruncateUnsafe, and pcache1ReleaseMemory. A page may be reclaimed
+// through the shared PGroup LRU only after its last pin is released.
+variant recycle_pinned;
+
+shared group: Mutex<bool> = false;
+shared resident: bool = true;
+shared pinned: bool = false;
+shared in_use: bool = false;
+shared released: bool = false;
+shared use_after_reclaim: bool = false;
+
+proc Client {
+    lock cache = group {
+        assert!(*cache == false, "group mutex starts unlocked");
+        store pinned = true;
+        store in_use = true;
+    }
+    let done = load released until |value| value;
+    lock cache = group {
+        if !load resident {
+            store use_after_reclaim = true;
+        }
+        store in_use = false;
+        store pinned = false;
+    }
+}
+
+proc Reclaimer {
+    let entered = load in_use until |value| value;
+    lock cache = group {
+        if !load pinned || recycle_pinned {
+            store resident = false;
+        }
+    }
+    store released = true;
+}
+
+invariant pinned_page_is_resident: !pinned || resident;
+invariant active_use_is_resident: !in_use || resident;
+invariant no_use_after_reclaim: !use_after_reclaim;
+invariant active_use_stays_pinned: !in_use || pinned;
+invariant finished_client_releases_page: !Client[0].done() || (!pinned && !in_use);
+property client_finishes: always eventually Client[0].done();
+
+expect [] => pass;
+expect [recycle_pinned] => violates pinned_page_is_resident;
