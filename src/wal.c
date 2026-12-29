@@ -2287,6 +2287,60 @@ static void walRestartHdr(Wal *pWal, u32 salt1){
 ** checkpoint is running (in any other thread or process) at the same
 ** time.
 */
+#ifdef SQLITE_DANGER
+extern int danger_wal_select_read_mark(
+  void*, volatile WalCkptInfo*, const volatile WalIndexHdr*, const WalIndexHdr*,
+  u32, int, int, int, int*, i16*, u32*
+);
+extern int danger_wal_ckpt_bound(
+  void*, volatile WalCkptInfo*, u32, void*, void*, u32*, void**
+);
+extern int danger_wal_ckpt_restart(
+  void*, const volatile WalCkptInfo*, u32, int, void*, void*
+);
+extern int danger_wal_snapshot_check(
+  void*, const volatile WalCkptInfo*, const WalIndexHdr*, const WalIndexHdr*
+);
+int danger_wal_lock(void *p, int idx, int n, int excl){
+  return excl ? walLockExclusive((Wal*)p, idx, n) : walLockShared((Wal*)p, idx);
+}
+int danger_wal_lock_read_shared(void *p, int idx, int tmout, int *pCnt){
+  Wal *pWal = (Wal*)p;
+  int rc;
+  (void)walEnableBlockingMs(pWal, tmout);
+  rc = walLockShared(pWal, idx);
+  walDisableBlocking(pWal);
+#ifdef SQLITE_ENABLE_SETLK_TIMEOUT
+  if( rc==SQLITE_BUSY_TIMEOUT ){
+    *pCnt |= WAL_RETRY_BLOCKED_MASK;
+  }
+#else
+  (void)pCnt;
+#endif
+  return rc;
+}
+void danger_wal_unlock(void *p, int idx, int n, int excl){
+  if( excl ){
+    walUnlockExclusive((Wal*)p, idx, n);
+  }else{
+    walUnlockShared((Wal*)p, idx);
+  }
+}
+int danger_wal_busy_lock(void *p, void *xBusy, void *pBusyArg, int idx, int n){
+  return walBusyLock((Wal*)p, (int(*)(void*))xBusy, pBusyArg, idx, n);
+}
+void danger_wal_barrier(void *p){
+  walShmBarrier((Wal*)p);
+}
+int danger_wal_restart_truncate(void *p){
+  Wal *pWal = (Wal*)p;
+  u32 salt1;
+  sqlite3_randomness(4, &salt1);
+  walRestartHdr(pWal, salt1);
+  return sqlite3OsTruncate(pWal->pWalFd, 0);
+}
+#endif
+
 static int walCheckpoint(
   Wal *pWal,                      /* Wal connection */
   sqlite3 *db,                    /* Check for interrupts on this handle */
@@ -2323,6 +2377,15 @@ static int walCheckpoint(
     */
     mxSafeFrame = pWal->hdr.mxFrame;
     mxPage = pWal->hdr.nPage;
+#ifdef SQLITE_DANGER
+    {
+      void *xBusyPtr = (void*)xBusy;
+      rc = danger_wal_ckpt_bound(pWal, pInfo, pWal->hdr.mxFrame,
+                                 xBusyPtr, pBusyArg, &mxSafeFrame, &xBusyPtr);
+      xBusy = (int(*)(void*))xBusyPtr;
+      if( rc!=SQLITE_OK ) goto walcheckpoint_out;
+    }
+#else
     for(i=1; i<WAL_NREADER; i++){
       u32 y = AtomicLoad(pInfo->aReadMark+i); SEH_INJECT_FAULT;
       if( mxSafeFrame>y ){
@@ -2340,6 +2403,7 @@ static int walCheckpoint(
         }
       }
     }
+#endif
 
     /* Allocate the iterator */
     if( pInfo->nBackfill<mxSafeFrame ){
@@ -2449,6 +2513,10 @@ static int walCheckpoint(
   if( rc==SQLITE_OK && eMode!=SQLITE_CHECKPOINT_PASSIVE ){
     assert( pWal->writeLock );
     SEH_INJECT_FAULT;
+#ifdef SQLITE_DANGER
+    rc = danger_wal_ckpt_restart(pWal, pInfo, pWal->hdr.mxFrame, eMode,
+                                 (void*)xBusy, pBusyArg);
+#else
     if( pInfo->nBackfill<pWal->hdr.mxFrame ){
       rc = SQLITE_BUSY;
     }else if( eMode>=SQLITE_CHECKPOINT_RESTART ){
@@ -2477,6 +2545,7 @@ static int walCheckpoint(
         walUnlockExclusive(pWal, WAL_READ_LOCK(1), WAL_NREADER-1);
       }
     }
+#endif
   }
 
  walcheckpoint_out:
@@ -3221,6 +3290,32 @@ static int walTryBeginRead(Wal *pWal, int *pChanged, int useWal, int *pCnt){
   assert( pWal->apWiData[0]!=0 );
   pInfo = walCkptInfo(pWal);
   SEH_INJECT_FAULT;
+#ifdef SQLITE_DANGER
+  {
+    u32 mxFrame = pWal->hdr.mxFrame;
+    int allowSlot0 = !useWal
+#ifdef SQLITE_ENABLE_SNAPSHOT
+      && ((pWal->bGetSnapshot==0 && pWal->pSnapshot==0) || pWal->hdr.mxFrame==0)
+#endif
+    ;
+#ifdef SQLITE_ENABLE_SNAPSHOT
+    if( pWal->pSnapshot && pWal->pSnapshot->mxFrame<mxFrame ){
+      mxFrame = pWal->pSnapshot->mxFrame;
+    }
+#endif
+    rc = danger_wal_select_read_mark(
+      pWal, pInfo, walIndexHdr(pWal), &pWal->hdr, mxFrame,
+      allowSlot0, (pWal->readOnly & WAL_SHM_RDONLY)!=0,
+#ifdef SQLITE_ENABLE_SETLK_TIMEOUT
+      nBlockTmout,
+#else
+      0,
+#endif
+      pCnt, &pWal->readLock, &pWal->minFrame
+    );
+    if( rc!=SQLITE_OK ) return rc;
+  }
+#else
   {
     u32 mxReadMark;               /* Largest aReadMark[] value */
     int mxI;                      /* Index of largest aReadMark[] value */
@@ -3373,6 +3468,7 @@ static int walTryBeginRead(Wal *pWal, int *pChanged, int useWal, int *pCnt){
       pWal->readLock = (i16)mxI;
     }
   }
+#endif
   return rc;
 }
 
@@ -4726,6 +4822,10 @@ int sqlite3_snapshot_cmp(sqlite3_snapshot *p1, sqlite3_snapshot *p2){
 int sqlite3WalSnapshotCheck(Wal *pWal, sqlite3_snapshot *pSnapshot){
   int rc;
   SEH_TRY {
+#ifdef SQLITE_DANGER
+    rc = danger_wal_snapshot_check(pWal, walCkptInfo(pWal),
+                                   &pWal->hdr, (const WalIndexHdr*)pSnapshot);
+#else
     rc = walLockShared(pWal, WAL_CKPT_LOCK);
     if( rc==SQLITE_OK ){
       WalIndexHdr *pNew = (WalIndexHdr*)pSnapshot;
@@ -4736,6 +4836,7 @@ int sqlite3WalSnapshotCheck(Wal *pWal, sqlite3_snapshot *pSnapshot){
         walUnlockShared(pWal, WAL_CKPT_LOCK);
       }
     }
+#endif
   }
   SEH_EXCEPT( rc = walHandleException(pWal); )
   return rc;
