@@ -1,0 +1,81 @@
+// Reduced from src/malloc.c:sqlite3MallocAlarm(), mallocWithAlarm(),
+// sqlite3Malloc(), and sqlite3_hard_heap_limit64(). An alarm releases the
+// memory mutex while reclaiming memory. Another allocator can run during that
+// interval, so the first allocator must check the hard limit again after it
+// reacquires the mutex.
+
+variant stale_hard_limit_check;
+
+struct Heap {
+    used: u64,
+    hard_limit: u64,
+    alarm_threshold: u64,
+    accepted_a: bool,
+    rejected_a: bool,
+    accepted_b: bool,
+    alarm_fired: bool,
+}
+
+shared heap: Mutex<Heap> = Heap {
+    used: 5,
+    hard_limit: 8,
+    alarm_threshold: 6,
+    accepted_a: false,
+    rejected_a: false,
+    accepted_b: false,
+    alarm_fired: false,
+};
+shared allocation_b_done: bool = false;
+
+proc AllocatorA {
+    let mut observed_used: u64 = 0;
+    let mut requested_alarm: bool = false;
+    lock state = heap {
+        observed_used = state.used;
+        requested_alarm = state.used >= state.alarm_threshold - 2;
+        if requested_alarm {
+            state.alarm_fired = true;
+        }
+    }
+
+    if requested_alarm {
+        // sqlite3MallocAlarm() drops mem0.mutex while it releases memory.
+        let completed = load allocation_b_done until |value| value;
+    }
+
+    lock state = heap {
+        let mut within_limit: bool = false;
+        within_limit = if stale_hard_limit_check {
+            observed_used < state.hard_limit - 2
+        } else {
+            state.used < state.hard_limit - 2
+        };
+        if within_limit {
+            state.used += 2;
+            state.accepted_a = true;
+        } else {
+            state.rejected_a = true;
+        }
+    }
+}
+
+proc AllocatorB {
+    lock state = heap {
+        if state.used < state.hard_limit - 1 {
+            state.used += 1;
+            state.accepted_b = true;
+        }
+    }
+    store allocation_b_done = true;
+}
+
+invariant hard_limit_is_never_reached: heap.used < heap.hard_limit;
+invariant allocation_a_has_one_result: !AllocatorA[0].done() || heap.accepted_a != heap.rejected_a;
+invariant used_bytes_match_successful_allocations: heap.used == 5 + (if heap.accepted_a { 2 } else { 0 }) + (if heap.accepted_b { 1 } else { 0 });
+property both_allocators_finish: always eventually AllocatorA[0].done() && AllocatorB[0].done();
+
+expect [] => pass;
+expect [stale_hard_limit_check] => violates hard_limit_is_never_reached;
+accept break_AllocatorA_unlocked_heap: "The allocator state update is atomic in this bounded model; synchronization inside a single update is outside the model, while the explicit interleaving at the alarm unlock is explored.";
+accept break_AllocatorA_nowait_allocation_b_done: "The wait only forces the allocator interleaving window in this bounded model; removing it still leaves the limit check serialized and safe.";
+accept break_AllocatorB_unlocked_heap: "The allocator state update is atomic in this bounded model; synchronization inside a single update is outside the model, while the explicit interleaving at the alarm unlock is explored.";

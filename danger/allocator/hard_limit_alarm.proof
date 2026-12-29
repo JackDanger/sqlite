@@ -1,0 +1,19 @@
+// Helper facts for hard_limit_alarm.dg, written by `danger prove hard_limit_alarm.dg`. Every check proves them again
+// from the program, so a wrong fact can fail or cost time but never prove a false claim.
+
+solver "z3 5.5.0";
+
+proof hard_limit_is_never_reached {
+    fact heap.alarm_threshold != 0;
+    fact heap.alarm_threshold != 1;
+}
+
+proof allocation_a_has_one_result {
+    fact !(AllocatorA.at("start") || AllocatorA.at("lock state = heap", 1) || AllocatorA.at("let completed = load allocation_b_done until | value | value") || AllocatorA.at("lock state = heap", 2)) || !heap.accepted_a;
+    fact !(AllocatorA.at("start") || AllocatorA.at("lock state = heap", 1) || AllocatorA.at("let completed = load allocation_b_done until | value | value") || AllocatorA.at("lock state = heap", 2)) || !heap.rejected_a;
+}
+
+proof used_bytes_match_successful_allocations {
+    fact !(AllocatorA.at("start") || AllocatorA.at("lock state = heap", 1) || AllocatorA.at("let completed = load allocation_b_done until | value | value") || AllocatorA.at("lock state = heap", 2)) || !heap.accepted_a;
+    fact !(AllocatorB.at("start") || AllocatorB.at("lock state = heap")) || !heap.accepted_b;
+}
