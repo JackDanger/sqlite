@@ -1,0 +1,55 @@
+// Reduced from sqlite3_randomness() in src/random.c. Start after PRNG
+// initialization with one 64-byte ChaCha block available. Each caller asks
+// for one byte; the protected n decrement and copy must assign distinct slots.
+
+variant drop_prng_mutex;
+
+shared prng_mutex: Mutex<u8> = 0;
+shared bytes_remaining: u64 = 64;
+shared slot_a: u64 = 0;
+shared slot_b: u64 = 0;
+shared done_a: bool = false;
+shared done_b: bool = false;
+shared both_observed: bool = false;
+
+proc Randomness[i in 0..2] {
+    let mut observed_n: u64 = 0;
+
+    if drop_prng_mutex {
+        observed_n = load bytes_remaining;
+        if i == 0 {
+            let both = load both_observed until |value| value;
+        } else {
+            store both_observed = true;
+        }
+        store bytes_remaining = observed_n - 1;
+        if i == 0 {
+            store slot_a = observed_n - 1;
+            store done_a = true;
+        } else {
+            store slot_b = observed_n - 1;
+            store done_b = true;
+        }
+    } else {
+        lock guard = prng_mutex {
+            observed_n = load bytes_remaining;
+            store bytes_remaining = observed_n - 1;
+            if i == 0 {
+                store slot_a = observed_n - 1;
+                store done_a = true;
+            } else {
+                store slot_b = observed_n - 1;
+                store done_b = true;
+            }
+        }
+    }
+}
+
+invariant completed_calls_get_distinct_output_bytes: !(done_a && done_b) || slot_a != slot_b;
+invariant two_calls_consume_two_bytes: !(done_a && done_b) || bytes_remaining == 62;
+invariant output_slots_track_remaining_bytes: !(done_a && done_b) || (slot_a == 63 && slot_b == 62) || (slot_a == 62 && slot_b == 63);
+invariant process_a_publishes_its_result: !Randomness[0].done() || done_a;
+invariant process_b_publishes_its_result: !Randomness[1].done() || done_b;
+
+expect [] => pass;
+expect [drop_prng_mutex] => violates completed_calls_get_distinct_output_bytes;
