@@ -27,6 +27,7 @@ C implementations, and the SQL engine does not yet run in Danger.
 | Automatic-extension registry count access and mutex contract | `src/loadext.c:sqlite3AutoLoadExtensions`, `sqlite3_auto_extension`, `sqlite3_cancel_auto_extension`, `sqlite3_reset_auto_extension` | [`loadext/registry_fastpath.dg`](loadext/registry_fastpath.dg) | check passes; 6 expectations pass; audit strong, 31/31 mutations closed; source-race candidate remains unconfirmed |
 | vec1 worker job partition, private accumulation, and finish publication | `ext/vec1/vec1.c:ASSIGN_VECTORS_TO_JOB`, `vec1LloydsWork`, `vec1JobQueueFinishJobs` | [`vec1/training_partition.dg`](vec1/training_partition.dg) | check passes; 6 expectations pass; audit strong, 57/57 mutations closed |
 | RBU VFS main-handle list lookup and close lifetime | `ext/rbu/sqlite3rbu.c:rbuMainlistAdd`, `rbuMainlistRemove`, `rbuFindMaindb`, `rbuVfsOpen/Access/Close` | [`rbu/cross_file_lifetime.dg`](rbu/cross_file_lifetime.dg) | check passes; 6 expectations pass; audit strong, 20/20 mutations closed; 1 trace-only accept |
+| OPFS async worker request handoff and completion publication | `ext/wasm/api/opfs-common-shared.pp.js:opRun`, `sqlite3-opfs-async-proxy.pp.js:storeAndNotify/waitLoop` | [`wasm/opfs_single_flight.dg`](wasm/opfs_single_flight.dg) | check passes; 6 expectations pass; audit strong, 29/29 mutations closed |
 | Page-cache pin/recycle safety | `src/pcache1.c`, `src/pcache.c` | [`pcache/pin_recycle.dg`](pcache/pin_recycle.dg) | check passes; 4 expectations pass; audit strong, 32/32 mutations closed |
 | Worker-thread create/join ownership, result publication, and synchronous fallback | `src/threads.c:sqlite3ThreadCreate/Join`, `src/vdbesort.c:vdbeSorterJoinAll` | [`threadpool/create_join.dg`](threadpool/create_join.dg) | check passes; 8 expectations pass; audit strong, 41/41 mutations closed |
 | Incremental sorter double-buffer handoff and worker refill publication | `src/vdbesort.c:vdbeSorterRewind`, `vdbeSorterNext` | [`sorter/incr_double_buffer.dg`](sorter/incr_double_buffer.dg) | check passes; 8 expectations pass; audit strong, 29/29 mutations closed |
@@ -49,10 +50,9 @@ All 24 current `.dg` models passed `check`, `test`, and strong mutation audit.
 An independent source review found these core areas still unmodeled:
 
 
-Bundled extension surfaces remain too: asynchronous OPFS workers under
-`ext/wasm/api`. A reviewed source
-path is not covered until a model or a documented reason for excluding it is
-added here.
+Other extension and integration paths from the 86-file scan still need review.
+A reviewed source path is not covered until a model or a documented reason for
+excluding it is added here.
 
 ## Possible SQLite bugs
 
