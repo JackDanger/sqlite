@@ -5,7 +5,7 @@ The checkout contains the complete SQLite upstream source at commit
 executable concurrency models of selected protocols. The optional [native build](native/lib.dg) replaces the automatic extension
 lookup, registration, cancellation and reset critical sections in SQLite. The rest of the SQL engine still runs in C.
 Run `bench/build-native.sh /tmp/sqlite-pair --functional` to build both configurations.
-The performance build requires LLVM release static library output, currently unavailable on this Mac. The registry model
+Omit `--functional` for the release MIR and LLVM build on arm64 macOS. The registry model
 checks an abstraction and does not prove the FFI implementation.
 
 | SQLite mechanism | Source | Danger model | Current evidence |

@@ -57,10 +57,33 @@ workload exist on both sides.
 
 ## Release benchmark requirements
 
-The paired native benchmark requires a fresh Danger release library from
-`--backend llvm`. The installed macOS CLI currently cannot emit this library.
-The build stops before timing if the artifact is unavailable. The runner
-checks hashes of all four binaries before using them.
+Run `bench/build-native.sh /tmp/sqlite-pair` then
+`python3 bench/compare-native.py /tmp/sqlite-pair` on arm64 macOS.
+Because the CLI cannot link this Cargo static library with LLVM,
+[registry-llvm.sh](registry-llvm.sh) invokes Danger's backend directly.
+Set DANGER_TOOLCHAIN and MIR_LLVM if the installed toolchain directory
+and local emitter differ from the script defaults. Use a fresh build
+directory when changing toolchains to rebuild the release standard library.
+
+The script disables debug assertions, emits hosted LLVM IR and invokes
+Apple clang -O3. A temporary zero-argument function makes the four exports
+reachable. The script checks their scalar and pointer signatures before
+publishing the symbols. Clang overrides the Linux arm64 triple with the
+Mac host triple. This bridge has no proof verdict. The runner checks
+executable hashes and excludes the optional rustc functional build.
+
+Eight alternating pairs on M1 Pro gave these median elapsed seconds.
+Only the registry uses Danger. Both builds compile SQLite C with -O2.
+
+| Workload | Original C | Release MIR through LLVM |
+|---|---:|---:|
+| 40,000 opens across four threads | 0.3424 | 0.3411 |
+| Same opens plus 10,000 registry updates with removal | 0.3294 | 0.3317 |
+| speedtest1 main size 25 in memory | 0.3984 | 0.3986 |
+
+All ranges overlapped. The first integration attempt crashed because the
+callback was passed by value across an indirect ABI. Both sides now pass
+its address explicitly. Only runs after this fix are included.
 
 ## Historical registry results with the rustc backend
 

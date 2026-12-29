@@ -810,22 +810,23 @@ static SQLITE_WSD struct sqlite3AutoExtList {
 
 #ifdef SQLITE_DANGER
 typedef void (*DangerEntry)(void);
-static void dangerEnter(void *p){ sqlite3_mutex_enter((sqlite3_mutex*)p); }
-static void dangerLeave(void *p){ sqlite3_mutex_leave((sqlite3_mutex*)p); }
-extern int danger_extension_at(void*, void(*)(void*), void(*)(void*),
+void danger_sqlite_enter(void *p){ sqlite3_mutex_enter((sqlite3_mutex*)p); }
+void danger_sqlite_leave(void *p){ sqlite3_mutex_leave((sqlite3_mutex*)p); }
+void *danger_sqlite_resize(void *p, sqlite3_uint64 n){ return sqlite3_realloc64(p,n); }
+void danger_sqlite_free(void *p){ sqlite3_free(p); }
+extern int danger_extension_at(void*,
                                const u32*, DangerEntry**, u32, DangerEntry*);
 #if SQLITE_THREADSAFE
 # define DANGER_MAIN mutex
 #else
 # define DANGER_MAIN 0
 #endif
-#define DANGER_REGISTRY DANGER_MAIN, dangerEnter, dangerLeave, \
+#define DANGER_REGISTRY DANGER_MAIN, \
                         &wsdAutoext.nExt, &wsdAutoext.aExt
-typedef void (*DangerLock)(void*);
-extern int danger_register(void*, DangerLock, DangerLock, u32*, DangerEntry**,
-                           DangerEntry, void*(*)(void*,sqlite3_uint64));
-extern int danger_cancel(void*, DangerLock, DangerLock, u32*, DangerEntry**, DangerEntry);
-extern void danger_reset(void*, DangerLock, DangerLock, u32*, DangerEntry**, void(*)(void*));
+extern int danger_register(void*, u32*, DangerEntry**,
+                           const DangerEntry*);
+extern int danger_cancel(void*, u32*, DangerEntry**, const DangerEntry*);
+extern void danger_reset(void*, u32*, DangerEntry**);
 #endif
 
 /*
@@ -854,7 +855,7 @@ int sqlite3_auto_extension(
 #endif
     wsdAutoextInit;
 #ifdef SQLITE_DANGER
-    if( !danger_register(DANGER_REGISTRY, xInit, sqlite3_realloc64) ){
+    if( !danger_register(DANGER_REGISTRY, &xInit) ){
       rc = SQLITE_NOMEM_BKPT;
     }
 #else
@@ -911,7 +912,7 @@ int sqlite3_cancel_auto_extension(
     if( xInit==0 ) return 0;
 #endif
 #ifdef SQLITE_DANGER
-    n = danger_cancel(DANGER_REGISTRY, xInit);
+    n = danger_cancel(DANGER_REGISTRY, &xInit);
 #else
     sqlite3_mutex_enter(mutex);
     for(i=(int)wsdAutoext.nExt-1; i>=0; i--){
@@ -941,7 +942,7 @@ void sqlite3_reset_auto_extension(void){
 #endif
     wsdAutoextInit;
 #ifdef SQLITE_DANGER
-    danger_reset(DANGER_REGISTRY, sqlite3_free);
+    danger_reset(DANGER_REGISTRY);
 #else
     sqlite3_mutex_enter(mutex);
     sqlite3_free(wsdAutoext.aExt);

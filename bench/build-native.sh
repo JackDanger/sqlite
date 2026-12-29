@@ -12,9 +12,8 @@ if [ "${2-}" = --functional ]; then
   functional=yes
   "${DANGER:-danger}" build danger/native --release --backend rustc
 else
-  archive="$out/llvm-target/release/libsqlite_danger.a"
-  rm -f "$archive"
-  CARGO_TARGET_DIR="$out/llvm-target" "${DANGER:-danger}" build danger/native --release --backend llvm --lib -v
+  archive="$out/registry.o"
+  bash bench/registry-llvm.sh "$out"
 fi
 test -s "$archive"
 cd "$out"
@@ -36,5 +35,7 @@ for executable in danger-opens danger-speedtest1; do
     grep -Eq " T _?danger_${symbol}$" "$executable.symbols" || exit 1
   done
 done
+./danger-opens
+./danger-opens mixed
 if [ "${functional}" = yes ]; then exit 0; fi
 shasum -a 256 upstream-opens danger-opens upstream-speedtest1 danger-speedtest1 > llvm-release.ready
