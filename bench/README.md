@@ -24,10 +24,13 @@ On the Apple M1 Pro, both revisions were configured with `./configure --disable-
 with `make -j4 sqlite3 speedtest1`. To control build-path effects, the upstream and branch binaries
 were built sequentially in the same checkout directory. The workload was
 `speedtest1 --size 25 --testset main --big-transactions`, with a fresh database per invocation.
-Twelve runs per binary were interleaved. Median SQL-reported time was **0.606 s upstream** and
-**0.610 s on `danger`**. Median wall time was **0.626 s upstream** and **0.617 s on `danger`**;
-`danger` was faster in 7 of the 12 paired rounds. Both binaries report the same SQLite source ID,
-version and compile options, and their disassemblies are identical.
+For the `main` testset at size 25, twelve runs per binary were interleaved. Median SQL-reported
+time was **0.606 s upstream** and **0.610 s on `danger`**. Median wall time was **0.626 s upstream**
+and **0.617 s on `danger`**; `danger` was faster in 7 of 12 paired rounds. For the `cte` testset at
+size 25, eight runs per binary measured median SQL time of **0.265 s upstream** and **0.268 s on
+`danger`**, and median wall time of **0.273 s upstream** and **0.275 s on `danger`**. `danger` was
+faster in 3 of those 8 rounds. Both builds report the same SQLite source ID, version and compile
+options, and their executable disassemblies are identical.
 
 There is no runtime winner here. SQLite production sources are identical on both revisions, and
 the compiled machine code is identical. The small timing differences vary by run and are noise.
@@ -42,8 +45,8 @@ UPSTREAM_BIN=/path/to/upstream/speedtest1 DANGER_BIN=/path/to/danger/speedtest1 
   bench/sqlite-paired.sh
 ```
 
-The script prints each sample, median and paired direction count. `SIZE` and `ROUNDS` tune the
-workload and repetitions.
+The script prints each sample, median and paired direction count. `SIZE`, `ROUNDS` and `TESTSET`
+(for example, `TESTSET=cte`) tune the workload and repetitions.
 
 ## Danger comparison status
 

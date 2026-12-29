@@ -10,10 +10,11 @@ for bin in "$UPSTREAM_BIN" "$DANGER_BIN"; do
 done
 size=${SIZE:-25}
 rounds=${ROUNDS:-12}
+testset=${TESTSET:-main}
 case "$size:$rounds" in *[!0-9:]*|'':*|*:'' ) echo "SIZE and ROUNDS must be positive integers" >&2; exit 2;; esac
 [ "$size" -gt 0 ] && [ "$rounds" -gt 0 ] || { echo "SIZE and ROUNDS must be positive integers" >&2; exit 2; }
 
-python3 - "$UPSTREAM_BIN" "$DANGER_BIN" "$size" "$rounds" <<'PY'
+python3 - "$UPSTREAM_BIN" "$DANGER_BIN" "$size" "$rounds" "$testset" <<'PY'
 import os
 import re
 import statistics
@@ -22,7 +23,7 @@ import sys
 import tempfile
 import time
 
-upstream, danger, size, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+upstream, danger, size, rounds, testset = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 bins = {"upstream": upstream, "danger": danger}
 samples = {name: [] for name in bins}
 paired_faster = 0
@@ -35,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="sqlite-paired-") as tmp:
             db = os.path.join(tmp, f"{round_no}-{name}.db")
             start = time.perf_counter()
             result = subprocess.run(
-                [bins[name], "--size", str(size), "--testset", "main", "--big-transactions", db],
+                [bins[name], "--size", str(size), "--testset", testset, "--big-transactions", db],
                 capture_output=True, text=True, check=True,
             )
             wall = time.perf_counter() - start
