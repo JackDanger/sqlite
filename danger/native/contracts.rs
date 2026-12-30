@@ -246,3 +246,68 @@ pub fn sqlite_pager_cksum_slice(cksum_init: u32, data: &[u8]) -> u32 {
     }
     cksum
 }
+
+// =========================================================================
+// Additional core B-tree, VDBE, and string-hash kernels (safe contracted Danger)
+// =========================================================================
+
+#[requires(off >= 0 && off <= 65536)]
+#[ensures(|r| r <= 65535)]
+pub fn sqlite_btree_cell_offset(page: &[u8], off: usize) -> u32 {
+    if off + 1 < page.len() {
+        let hi: u32 = page[off] as u32;
+        let lo: u32 = page[off + 1] as u32;
+        (hi << 8) | lo
+    } else {
+        0
+    }
+}
+
+#[requires(lo <= hi)]
+#[ensures(|r| r >= lo && r <= hi)]
+pub fn sqlite_btree_mid_index(lo: u32, hi: u32) -> u32 {
+    lo + ((hi - lo) >> 1)
+}
+
+#[ensures(|r| r >= 1 && r <= 9)]
+pub fn sqlite_vdbe_int_serial_type(v: i64) -> u32 {
+    if v == 0 {
+        8
+    } else if v == 1 {
+        9
+    } else if v >= -128 && v <= 127 {
+        1
+    } else if v >= -32768 && v <= 32767 {
+        2
+    } else if v >= -8388608 && v <= 8388607 {
+        3
+    } else if v >= -2147483648 && v <= 2147483647 {
+        4
+    } else if v >= -140737488355328 && v <= 140737488355327 {
+        5
+    } else {
+        6
+    }
+}
+
+#[ensures(|r| r >= 0 && r <= 255)]
+pub fn sqlite_ascii_tolower_byte(c: u8) -> i32 {
+    if c >= 65 && c <= 90 {
+        (c + 32) as i32
+    } else {
+        c as i32
+    }
+}
+
+#[ensures(|r| r >= 1 && r <= 4)]
+pub fn sqlite_utf8_lead_len(b: u8) -> u32 {
+    if b < 0x80 {
+        1
+    } else if b < 0xE0 {
+        2
+    } else if b < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
