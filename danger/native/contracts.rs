@@ -237,7 +237,7 @@ pub fn sqlite_pager_cksum_slice(cksum_init: u32, data: &[u8]) -> u32 {
     }
     let mut i: usize = n - 200;
     #[invariant(i < n)]
-    while i > 0 {
+    while i > 0 && i < n {
         cksum = cksum.wrapping_add(data[i] as u32);
         if i <= 200 {
             break;
