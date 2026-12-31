@@ -224,10 +224,11 @@ for name, result, params in [
     ('status_snapshot','void',['ptr']*5+['i32']),
     ('register','i32',['ptr']*4), ('cancel','i32',['ptr']*4),
     ('reset','void',['ptr']*3), ('extension_at','i32',['ptr']*3+['i32','ptr'])]:
-    sig = ', '.join(f'{ty} %arg{i}' for i,ty in enumerate(params))
+    sig = ', '.join(rf'{ty}((?: noalias)?) %arg{i}' for i,ty in enumerate(params))
     symbol = rf'@"registry::danger_{name}#[0-9a-f]+"'
     pattern = rf'define internal ((?:range\([^)]+\) )?){result} {symbol}\({sig}\)'
-    if len(re.findall(pattern,s)) != 1:
+    m = re.search(pattern, s)
+    if not m or len(re.findall(pattern,s)) != 1:
         sys.exit(f'Unexpected ABI for {name}')
     # Remove any mir-llvm auto-generated @"danger_<name>" alias before renaming
     # the internal definition to @danger_<name> so clang doesn't see a redefinition.
@@ -235,7 +236,7 @@ for name, result, params in [
     # On Darwin AAPCS64, C callers expect narrow return types to be zero/sign-extended.
     ext = 'zeroext ' if result == 'i8' else ('signext ' if result == 'i16' else '')
     ret_nd = '' if result == 'void' else 'noundef '
-    nd_sig = ', '.join(f'{ty} noundef %arg{i}' for i,ty in enumerate(params))
+    nd_sig = ', '.join(f'{ty}{m.group(i+2)} noundef %arg{i}' for i,ty in enumerate(params))
     s = re.sub(pattern, rf'define {ret_nd}\1{ext}{result} @danger_{name}({nd_sig}) unnamed_addr',s)
     s = re.sub(symbol, '@danger_'+name,s)
 if os.getenv('SQLITE_DANGER_LTO') == '1':
@@ -247,6 +248,6 @@ flags=()
 if [[ ${SQLITE_DANGER_LTO:-0} == 1 ]]; then flags=(-flto); fi
 "$cc_bin" -O3 ${flags[@]+"${flags[@]}"} -c "$out/registry.ll" -o "$out/registry.o"
 nm_bin=${NM:-nm}
-if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/nm ]; then nm_bin=/usr/bin/nm; fi
+if [ -z "${NM:-}" ] && [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/nm ]; then nm_bin=/usr/bin/nm; fi
 "$nm_bin" -u "$out/registry.o" > "$out/registry.imports"
 if grep -E 'rattle|unsupported' "$out/registry.imports"; then exit 1; fi
