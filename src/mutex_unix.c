@@ -23,6 +23,9 @@
 #ifdef SQLITE_MUTEX_PTHREADS
 
 #include <pthread.h>
+#if !defined(_WIN32)
+# include <sys/mman.h>
+#endif
 
 /*
 ** The sqlite3_mutex.id, sqlite3_mutex.nRef, and sqlite3_mutex.owner fields
@@ -50,9 +53,6 @@
 #  include <sys/syscall.h>
 #  include <linux/membarrier.h>
 extern long syscall(long, ...);
-# elif defined(__APPLE__)
-extern void *mmap(void*, size_t, int, int, int, long long);
-extern int mprotect(void*, size_t, int);
 # endif
 struct sqlite3_mutex {
   u64 owner_waiters;         /* offset 0:  AtomicU64 (mode==2 shared 3-state CAS) */

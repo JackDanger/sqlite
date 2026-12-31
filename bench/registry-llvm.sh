@@ -233,7 +233,9 @@ for name, result, params in [
     s = re.sub(rf'^@"danger_{name}" = alias .*\n', '', s, flags=re.M)
     # On Darwin AAPCS64, C callers expect narrow return types to be zero/sign-extended.
     ext = 'zeroext ' if result == 'i8' else ('signext ' if result == 'i16' else '')
-    s = re.sub(pattern, rf'define \1{ext}{result} @danger_{name}({sig})',s)
+    ret_nd = '' if result == 'void' else 'noundef '
+    nd_sig = ', '.join(f'{ty} noundef %arg{i}' for i,ty in enumerate(params))
+    s = re.sub(pattern, rf'define {ret_nd}\1{ext}{result} @danger_{name}({nd_sig}) unnamed_addr',s)
     s = re.sub(symbol, '@danger_'+name,s)
 if os.getenv('SQLITE_DANGER_LTO') == '1':
     # Only force-inline tiny leaf helpers so LTO does not cascade-inline into sqlite3VdbeExec.
