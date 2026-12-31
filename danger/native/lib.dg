@@ -936,6 +936,12 @@ pub unsafe extern "C" fn danger_put_varint(p: *mut u8, v: u64) -> i32 {
         *p.add(1) = (v & 0x7f) as u8;
         return 2;
     }
+    if v <= 0x1f_ffff {
+        *p = (((v >> 14) & 0x7f) | 0x80) as u8;
+        *p.add(1) = (((v >> 7) & 0x7f) | 0x80) as u8;
+        *p.add(2) = (v & 0x7f) as u8;
+        return 3;
+    }
     put_varint64(p, v)
 }
 
@@ -2320,6 +2326,43 @@ unsafe fn adjust_size_for_overflow(
     (*p_info).n_size = ((end as usize - p_cell as usize) + 4) as u16;
 }
 
+#[inline(never)]
+unsafe fn parse_cell_slow(
+    p_cell: *mut u8,
+    mut p_iter: *mut u8,
+    n_payload: u64,
+    min_local: u16,
+    max_local: u16,
+    usable_size: u32,
+    p_info: *mut CellInfo,
+) {
+    let mut v = 0u64;
+    let mut idx = 0usize;
+    loop {
+        let b = *p_iter.add(idx);
+        if idx == 8 {
+            v = (v << 8) | (b as u64);
+            idx = 9;
+            break;
+        }
+        v = (v << 7) | ((b & 0x7f) as u64);
+        idx += 1;
+        if b < 0x80 { break; }
+    }
+    p_iter = p_iter.add(idx);
+    (*p_info).n_key = v as i64;
+    (*p_info).n_payload = n_payload as u32;
+    (*p_info).p_payload = p_iter;
+    if n_payload <= max_local as u64 {
+        let mut sz = (n_payload as u16).wrapping_add((p_iter as usize - p_cell as usize) as u16);
+        if sz < 4 { sz = 4; }
+        (*p_info).n_size = sz;
+        (*p_info).n_local = n_payload as u16;
+    } else {
+        adjust_size_for_overflow(p_cell, min_local, max_local, usable_size, p_info);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_btree_parse_cell_ptr(
     p_cell: *mut u8, min_local: u16, max_local: u16, usable_size: u32, p_info: *mut CellInfo,
@@ -2355,21 +2398,8 @@ pub unsafe extern "C" fn danger_btree_parse_cell_ptr(
                 i_key = ((k0 & 0x7f) << 14) | ((k1 & 0x7f) << 7) | k2;
                 p_iter = p_iter.add(3);
             } else {
-                let mut v = ((k0 & 0x7f) << 14) | ((k1 & 0x7f) << 7) | (k2 & 0x7f);
-                let mut idx = 3usize;
-                loop {
-                    let b = *p_iter.add(idx);
-                    if idx == 8 {
-                        v = (v << 8) | (b as u64);
-                        idx = 9;
-                        break;
-                    }
-                    v = (v << 7) | ((b & 0x7f) as u64);
-                    idx += 1;
-                    if b < 0x80 { break; }
-                }
-                i_key = v;
-                p_iter = p_iter.add(idx);
+                parse_cell_slow(p_cell, p_iter, n_payload, min_local, max_local, usable_size, p_info);
+                return;
             }
         }
     }
