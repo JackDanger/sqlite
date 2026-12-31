@@ -82,10 +82,11 @@ pathlib.Path(out_p).write_text("\n".join(out) + "\n")
 PY
 # Probe host clang for native target triple, datalayout, CPU, and features so
 # mir-llvm emits native Mach-O IR directly for two-way LTO inlining.
-read -r host_dl host_tr host_cpu host_feat < <(python3 - <<'PY'
-import re, subprocess
+cc_bin=${CC:-clang}
+read -r host_dl host_tr host_cpu host_feat < <(python3 - "$cc_bin" <<'PY'
+import re, subprocess, sys
 probe = subprocess.check_output(
-    ['clang', '-x', 'c', '-O2', '-S', '-emit-llvm', '-', '-o', '-'],
+    [sys.argv[1], '-x', 'c', '-O2', '-S', '-emit-llvm', '-', '-o', '-'],
     input='void f(void){}\n', text=True
 )
 dl = re.search(r'^target datalayout = "([^"]*)"$', probe, re.M).group(1)
@@ -244,7 +245,7 @@ p.write_text(s)
 PY
 flags=()
 if [[ ${SQLITE_DANGER_LTO:-0} == 1 ]]; then flags=(-flto); fi
-clang -O3 ${flags[@]+"${flags[@]}"} -c "$out/registry.ll" -o "$out/registry.o"
+"$cc_bin" -O3 ${flags[@]+"${flags[@]}"} -c "$out/registry.ll" -o "$out/registry.o"
 nm_bin=${NM:-nm}
 if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/nm ]; then nm_bin=/usr/bin/nm; fi
 "$nm_bin" -u "$out/registry.o" > "$out/registry.imports"
