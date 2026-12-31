@@ -17,6 +17,10 @@ pub unsafe extern "C" fn danger_extension_at(
     count: *const u32, table: *const *const Entry, index: u32,
     out: *mut Entry,
 ) -> i32 {
+    if index == 0 && (*(count as *const AtomicU32)).load(Ordering::Acquire) == 0 {
+        *out = None;
+        return 0;
+    }
     danger_sqlite_enter(mutex);
     let found = index < *count;
     *out = if found { *(*table).add(index as usize) } else { None };
@@ -45,7 +49,7 @@ pub unsafe extern "C" fn danger_register(
             if ok {
                 *table = next;
                 *next.add(n) = entry;
-                *count += 1;
+                (*(count as *const AtomicU32)).store((n + 1) as u32, Ordering::Release);
             }
         }
     }
@@ -60,11 +64,13 @@ pub unsafe extern "C" fn danger_cancel(
 ) -> i32 {
     let entry = *input;
     danger_sqlite_enter(mutex);
-    let found = (0..*count as usize).rev().find(|&i|
+    let n = *count as usize;
+    let found = (0..n).rev().find(|&i|
         (*(*table).add(i)).map(|f| f as usize) == entry.map(|f| f as usize));
     if let Some(i) = found {
-        *count -= 1;
-        *(*table).add(i) = *(*table).add(*count as usize);
+        let next_n = n - 1;
+        *(*table).add(i) = *(*table).add(next_n);
+        (*(count as *const AtomicU32)).store(next_n as u32, Ordering::Release);
     }
     danger_sqlite_leave(mutex);
     found.is_some() as i32
@@ -78,7 +84,7 @@ pub unsafe extern "C" fn danger_reset(
     danger_sqlite_enter(mutex);
     danger_sqlite_free((*table).cast());
     *table = std::ptr::null_mut();
-    *count = 0;
+    (*(count as *const AtomicU32)).store(0, Ordering::Release);
     danger_sqlite_leave(mutex);
 }
 
@@ -991,6 +997,15 @@ pub unsafe extern "C" fn danger_varint_value(p: *const u8) -> i64 {
     v as i64
 }
 
+#[inline(never)]
+unsafe fn get_varint32_slow(p: *const u8, v: *mut u32) -> u8 {
+    let mut v64 = 0u64;
+    let n = danger_get_varint(p, &mut v64);
+    debug_assert!(n > 3 && n <= 9);
+    *v = if v64 > 0xffff_ffffu64 { 0xffff_ffffu32 } else { v64 as u32 };
+    n
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_get_varint32(p: *const u8, v: *mut u32) -> u8 {
     let b0 = *p;
@@ -1005,11 +1020,7 @@ pub unsafe extern "C" fn danger_get_varint32(p: *const u8, v: *mut u32) -> u8 {
         *v = (((b0 & 0x7f) as u32) << 14) | (((b1 & 0x7f) as u32) << 7) | (b2 as u32);
         return 3;
     }
-    let mut v64 = 0u64;
-    let n = danger_get_varint(p, &mut v64);
-    debug_assert!(n > 3 && n <= 9);
-    *v = if v64 > 0xffff_ffffu64 { 0xffff_ffffu32 } else { v64 as u32 };
-    n
+    get_varint32_slow(p, v)
 }
 
 #[unsafe(no_mangle)]
