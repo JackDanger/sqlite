@@ -5572,13 +5572,14 @@ pub unsafe extern "C" fn danger_where_range_adjust(
 }
 
 // ---------------------------------------------------------------------------
-// Adaptive 3-state fast-path mutex (verified in danger/mutex/fast_mutex.dg
-// under sequential consistency and weak memory --arch x86_64 / --arch aarch64).
+// Owner-biased zero-atomic fast-path mutex with one-time asymmetric-membarrier
+// revocation into the 3-state adaptive CAS mutex.
+// Verified in danger/mutex/biased_mutex.dg and danger/mutex/fast_mutex.dg.
 //
-// `owner_waiters`:
-//   0                => unlocked, no waiters
-//   (owner << 1)     => locked uncontended (owner=1 for FAST, tls_tid>=2 for RECURSIVE)
-//   (owner << 1) | 1 => locked with potential waiters on wait_cv
+// `mode`:
+//   0 = BIASED   (bias_owner enters/exits with zero atomic RMWs and zero fences)
+//   1 = REVOKING (peer set mode=1, issued global membarrier, waits for bias_depth==0)
+//   2 = SHARED   (permanent 3-state AtomicU64 CAS mutex)
 // ---------------------------------------------------------------------------
 
 use std::sync::atomic::AtomicU64;
@@ -5586,6 +5587,9 @@ use std::sync::atomic::AtomicU64;
 #[repr(C)]
 pub struct DangerMutex {
     pub owner_waiters: AtomicU64,
+    pub bias_owner: AtomicU64,
+    pub bias_depth: AtomicU32,
+    pub mode: AtomicU32,
     pub depth: u32,
     pub kind: u32,
     pub n_waiters: u32,
@@ -5594,6 +5598,8 @@ pub struct DangerMutex {
 
 unsafe extern "C" {
     fn danger_current_tid() -> u64;
+    fn danger_compiler_barrier();
+    fn danger_global_membarrier();
     fn danger_mutex_wait_lock(m: *mut DangerMutex);
     fn danger_mutex_wait_unlock(m: *mut DangerMutex);
     fn danger_mutex_cond_wait(m: *mut DangerMutex);
@@ -5601,10 +5607,9 @@ unsafe extern "C" {
 }
 
 #[inline(never)]
-unsafe fn danger_mutex_enter_slow(m: *mut DangerMutex, tag: u64, is_rec: bool) {
-    // Brief adaptive spin for short uncontended/lightly-contended sections (pcache1, mem0)
+unsafe fn danger_mutex_enter_shared_slow(m: *mut DangerMutex, tag: u64, is_rec: bool) {
     let mut spins = 0u32;
-    while spins < 16 {
+    while spins < 64 {
         if (*m).owner_waiters.load(Ordering::Relaxed) == 0 {
             if (*m).owner_waiters.compare_exchange(0, tag, Ordering::Acquire, Ordering::Relaxed).is_ok() {
                 if is_rec { (*m).depth = 1; }
@@ -5639,6 +5644,38 @@ unsafe fn danger_mutex_enter_slow(m: *mut DangerMutex, tag: u64, is_rec: bool) {
 }
 
 #[inline(never)]
+unsafe fn danger_mutex_revoke_or_claim(m: *mut DangerMutex, tid: u64) -> bool {
+    // Returns true if we claimed bias and already hold the lock (bias_depth = 1).
+    // Returns false once mode == 2 (SHARED), so caller acquires the shared CAS lock.
+    danger_mutex_wait_lock(m);
+    let md = (*m).mode.load(Ordering::Acquire);
+    if md == 0 {
+        let bo = (*m).bias_owner.load(Ordering::Relaxed);
+        if bo == 0 {
+            (*m).bias_owner.store(tid, Ordering::Release);
+            (*m).bias_depth.store(1, Ordering::Relaxed);
+            danger_mutex_wait_unlock(m);
+            return true;
+        }
+        if bo == tid {
+            let d = (*m).bias_depth.load(Ordering::Relaxed) + 1;
+            (*m).bias_depth.store(d, Ordering::Relaxed);
+            danger_mutex_wait_unlock(m);
+            return true;
+        }
+        // Second thread arrived: revoke bias with global asymmetric membarrier.
+        (*m).mode.store(1, Ordering::Release);
+        danger_global_membarrier();
+        while (*m).bias_depth.load(Ordering::Acquire) != 0 {
+            core::hint::spin_loop();
+        }
+        (*m).mode.store(2, Ordering::Release);
+    }
+    danger_mutex_wait_unlock(m);
+    false
+}
+
+#[inline(never)]
 unsafe fn danger_mutex_leave_slow(m: *mut DangerMutex) {
     danger_mutex_wait_lock(m);
     (*m).owner_waiters.store(0, Ordering::Release);
@@ -5648,15 +5685,20 @@ unsafe fn danger_mutex_leave_slow(m: *mut DangerMutex) {
     danger_mutex_wait_unlock(m);
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn danger_mutex_enter(m: *mut DangerMutex) {
+#[inline(never)]
+unsafe fn danger_mutex_enter_nonbiased(m: *mut DangerMutex, tid: u64) {
+    if (*m).mode.load(Ordering::Acquire) != 2 {
+        if danger_mutex_revoke_or_claim(m, tid) {
+            return;
+        }
+    }
     if (*m).kind == 0 {
         if (*m).owner_waiters.compare_exchange(0, 2, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             return;
         }
-        danger_mutex_enter_slow(m, 2, false);
+        danger_mutex_enter_shared_slow(m, 2, false);
     } else {
-        let tag = danger_current_tid() << 1;
+        let tag = tid << 1;
         let cur = (*m).owner_waiters.load(Ordering::Relaxed);
         if (cur & !1u64) == tag {
             (*m).depth += 1;
@@ -5666,20 +5708,71 @@ pub unsafe extern "C" fn danger_mutex_enter(m: *mut DangerMutex) {
             (*m).depth = 1;
             return;
         }
-        danger_mutex_enter_slow(m, tag, true);
+        danger_mutex_enter_shared_slow(m, tag, true);
     }
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_mutex_enter(m: *mut DangerMutex) {
+    let tid = danger_current_tid();
+    let md = (*m).mode.load(Ordering::Relaxed);
+    if md == 0 && (*m).bias_owner.load(Ordering::Relaxed) == tid {
+        let d = (*m).bias_depth.load(Ordering::Relaxed) + 1;
+        (*m).bias_depth.store(d, Ordering::Relaxed);
+        danger_compiler_barrier();
+        if (*m).mode.load(Ordering::Relaxed) == 0 || d > 1 {
+            return;
+        }
+        (*m).bias_depth.store(0, Ordering::Release);
+    } else if md == 1 && (*m).bias_owner.load(Ordering::Relaxed) == tid {
+        let d = (*m).bias_depth.load(Ordering::Relaxed);
+        if d > 0 {
+            (*m).bias_depth.store(d + 1, Ordering::Relaxed);
+            return;
+        }
+    }
+    danger_mutex_enter_nonbiased(m, tid);
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_mutex_try(m: *mut DangerMutex) -> i32 {
+    let tid = danger_current_tid();
+    let md = (*m).mode.load(Ordering::Relaxed);
+    if md == 0 && (*m).bias_owner.load(Ordering::Relaxed) == tid {
+        let d0 = (*m).bias_depth.load(Ordering::Relaxed);
+        if (*m).kind == 0 && d0 > 0 {
+            return 5; // SQLITE_BUSY
+        }
+        let d = d0 + 1;
+        (*m).bias_depth.store(d, Ordering::Relaxed);
+        danger_compiler_barrier();
+        if (*m).mode.load(Ordering::Relaxed) == 0 || d > 1 {
+            return 0;
+        }
+        (*m).bias_depth.store(0, Ordering::Release);
+    } else if md == 1 && (*m).bias_owner.load(Ordering::Relaxed) == tid {
+        let d0 = (*m).bias_depth.load(Ordering::Relaxed);
+        if d0 > 0 {
+            if (*m).kind == 0 {
+                return 5;
+            }
+            (*m).bias_depth.store(d0 + 1, Ordering::Relaxed);
+            return 0;
+        }
+    }
+    if (*m).mode.load(Ordering::Acquire) != 2 {
+        if danger_mutex_revoke_or_claim(m, tid) {
+            return 0;
+        }
+    }
     if (*m).kind == 0 {
         if (*m).owner_waiters.compare_exchange(0, 2, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             0
         } else {
-            5 // SQLITE_BUSY
+            5
         }
     } else {
-        let tag = danger_current_tid() << 1;
+        let tag = tid << 1;
         let cur = (*m).owner_waiters.load(Ordering::Relaxed);
         if (cur & !1u64) == tag {
             (*m).depth += 1;
@@ -5688,13 +5781,20 @@ pub unsafe extern "C" fn danger_mutex_try(m: *mut DangerMutex) -> i32 {
             (*m).depth = 1;
             0
         } else {
-            5 // SQLITE_BUSY
+            5
         }
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn danger_mutex_leave(m: *mut DangerMutex) {
+#[inline(never)]
+unsafe fn danger_mutex_leave_nonbiased(m: *mut DangerMutex, md: u32) {
+    if md == 1 {
+        let d = (*m).bias_depth.load(Ordering::Relaxed);
+        if d > 0 && (*m).bias_owner.load(Ordering::Relaxed) == danger_current_tid() {
+            (*m).bias_depth.store(d - 1, Ordering::Release);
+            return;
+        }
+    }
     if (*m).kind == 0 {
         if (*m).owner_waiters.compare_exchange(2, 0, Ordering::Release, Ordering::Relaxed).is_ok() {
             return;
@@ -5713,4 +5813,16 @@ pub unsafe extern "C" fn danger_mutex_leave(m: *mut DangerMutex) {
         }
         danger_mutex_leave_slow(m);
     }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_mutex_leave(m: *mut DangerMutex) {
+    let md = (*m).mode.load(Ordering::Relaxed);
+    if md == 0 {
+        let d = (*m).bias_depth.load(Ordering::Relaxed);
+        danger_compiler_barrier();
+        (*m).bias_depth.store(d - 1, Ordering::Relaxed);
+        return;
+    }
+    danger_mutex_leave_nonbiased(m, md);
 }

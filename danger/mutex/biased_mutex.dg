@@ -1,0 +1,99 @@
+// Owner-biased fast-path mutex with one-time asymmetric-membarrier revocation
+// into the shared 3-state CAS mutex (danger/mutex/fast_mutex.dg).
+//
+// Mode values:
+//   0 = BIASED    (bias_owner enters/exits with zero atomic RMWs and zero fences)
+//   1 = REVOKING  (peer set mode=1, issued global membarrier, waits for bias_depth==0)
+//   2 = SHARED    (permanent 3-state CAS mutex for multi-threaded access)
+//
+// Key subtlety verified here:
+//   - Owner recursive re-entry DURING revocation (`mode == 1 && bias_depth > 0`)
+//     must succeed locally without taking `revoke_mtx` (otherwise deadlock!).
+//   - Peer must wait for `bias_depth == 0` before setting `mode = 2` and entering
+//     the shared critical section (otherwise mutual exclusion breaks!).
+//   - Owner must re-check `mode == 0` AFTER incrementing `bias_depth` (otherwise
+//     revocation can complete while owner enters!).
+
+variant skip_mode_recheck;
+variant skip_wait_for_depth_zero;
+variant block_recursive_during_revoke;
+
+shared mode: u8 = 0;         // 0=BIASED, 1=REVOKING, 2=SHARED
+shared bias_owner: u8 = 1;   // Worker[0] (tid=1) starts as bias owner
+shared bias_depth: u8 = 0;
+shared shared_lock: Mutex<u8> = 0;
+shared revoke_mtx: Mutex<u8> = 0;
+shared in_cs: u8 = 0;
+shared completed: u8 = 0;
+
+// Worker[0] is the initial bias owner (tid=1). It acquires, recursively re-enters,
+// and releases; if revoked, it rolls back bias_depth and falls back to shared_lock.
+proc Owner {
+    let mut used_bias: bool = false;
+    let m0: u8 = load mode;
+    if m0 == 0 {
+        fetch bias_depth += 1;
+        if skip_mode_recheck || load mode == 0 {
+            used_bias = true;
+        } else {
+            fetch bias_depth -= 1;
+        }
+    }
+
+    if used_bias {
+        fetch in_cs += 1;
+        // Recursive re-entry while holding biased lock (even if Peer is revoking!)
+        if block_recursive_during_revoke && load mode != 0 {
+            lock r = revoke_mtx {
+                fetch bias_depth += 1;
+            }
+        } else {
+            fetch bias_depth += 1;
+        }
+        // Inner unlock
+        fetch bias_depth -= 1;
+        fetch in_cs -= 1;
+        fetch completed += 1;
+        // Outer biased unlock
+        fetch bias_depth -= 1;
+    } else {
+        // Wait until revocation finishes (mode == 2), then use shared_lock
+        let _ = load mode until |v| v == 2;
+        lock s = shared_lock {
+            fetch in_cs += 1;
+            fetch in_cs -= 1;
+            fetch completed += 1;
+        }
+    }
+}
+
+// Worker[1] is a second thread (tid=2) arriving on a biased mutex.
+// It performs the one-time revocation handshake, then acquires shared_lock.
+proc Peer {
+    if load mode != 2 {
+        lock r = revoke_mtx {
+            if load mode == 0 {
+                store mode = 1;
+                // Global membarrier ensures Owner sees mode==1 or Peer sees bias_depth>0.
+                if !skip_wait_for_depth_zero {
+                    let _ = load bias_depth until |d| d == 0;
+                }
+                store mode = 2;
+            }
+        }
+    }
+    lock s = shared_lock {
+        fetch in_cs += 1;
+        fetch in_cs -= 1;
+        fetch completed += 1;
+    }
+}
+
+invariant mutual_exclusion: in_cs <= 1;
+invariant clean_at_exit: !(Owner[0].done() && Peer[0].done()) || (mode == 2 && bias_depth == 0 && completed == 2);
+property both_finish: always eventually (Owner[0].done() && Peer[0].done());
+
+expect [] => pass;
+expect [skip_mode_recheck] => violates mutual_exclusion;
+expect [skip_wait_for_depth_zero] => violates mutual_exclusion;
+expect [block_recursive_during_revoke] => deadlock;

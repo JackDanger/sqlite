@@ -46,24 +46,35 @@
 **
 */
 #ifdef SQLITE_DANGER
+# ifdef __linux__
+#  include <sys/syscall.h>
+#  include <linux/membarrier.h>
+extern long syscall(long, ...);
+# elif defined(__APPLE__)
+extern void *mmap(void*, size_t, int, int, int, long long);
+extern int mprotect(void*, size_t, int);
+# endif
 struct sqlite3_mutex {
-  u64 owner_waiters;         /* AtomicU64: 0=free, owner<<1=locked, |1=waiters */
-  u32 depth;                 /* Owner-only recursion depth */
-  u32 kind;                  /* 0=FAST, 1=RECURSIVE */
-  u32 n_waiters;             /* Protected by wait_mtx */
-  u32 _pad;
-  pthread_mutex_t wait_mtx;  /* Cold-path contention mutex */
-  pthread_cond_t  wait_cv;   /* Cold-path contention condvar */
+  u64 owner_waiters;         /* offset 0:  AtomicU64 (mode==2 shared 3-state CAS) */
+  u64 bias_owner;            /* offset 8:  AtomicU64 (0=unclaimed, tid>=2=owner) */
+  u32 bias_depth;            /* offset 16: AtomicU32 (owner-local recursion depth) */
+  u32 mode;                  /* offset 20: AtomicU32 (0=BIASED, 1=REVOKING, 2=SHARED) */
+  u32 depth;                 /* offset 24: shared-mode recursion depth */
+  u32 kind;                  /* offset 28: 0=FAST, 1=RECURSIVE */
+  u32 n_waiters;             /* offset 32: guarded by wait_mtx */
+  u32 _pad;                  /* offset 36 */
+  pthread_mutex_t wait_mtx;  /* offset 40: cold-path contention/revocation mutex */
+  pthread_cond_t  wait_cv;   /* cold-path contention condvar */
 #if SQLITE_MUTEX_NREF || defined(SQLITE_ENABLE_API_ARMOR)
   int id;
 #endif
 };
 #if SQLITE_MUTEX_NREF || defined(SQLITE_ENABLE_API_ARMOR)
 # define SQLITE3_MUTEX_INITIALIZER(id) \
-     {0, 0, 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, id}
+     {0, 0, 0, 0, 0, 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, id}
 #else
 # define SQLITE3_MUTEX_INITIALIZER(id) \
-     {0, 0, 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER}
+     {0, 0, 0, 0, 0, 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER}
 #endif
 
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -84,6 +95,40 @@ u64 danger_current_tid(void){
   u64 t = danger_tls_tid_val;
   if( unlikely(t==0) ) t = danger_current_tid_slow();
   return t;
+}
+#endif
+void danger_compiler_barrier(void){
+  __asm__ volatile("" ::: "memory");
+}
+#ifdef __linux__
+static int danger_membarrier_reg = 0;
+void danger_global_membarrier(void){
+  if( !__atomic_load_n(&danger_membarrier_reg, __ATOMIC_ACQUIRE) ){
+    syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0);
+    __atomic_store_n(&danger_membarrier_reg, 1, __ATOMIC_RELEASE);
+  }
+  if( syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0)!=0 ){
+    syscall(__NR_membarrier, MEMBARRIER_CMD_GLOBAL, 0);
+  }
+}
+#elif defined(__APPLE__)
+static pthread_mutex_t danger_barrier_mtx = PTHREAD_MUTEX_INITIALIZER;
+static void *danger_barrier_page = 0;
+void danger_global_membarrier(void){
+  pthread_mutex_lock(&danger_barrier_mtx);
+  if( !danger_barrier_page ){
+    /* PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x1002 on Darwin */
+    danger_barrier_page = mmap(0, 4096, 3, 0x1002, -1, 0);
+  }
+  if( danger_barrier_page && danger_barrier_page!=(void*)-1 ){
+    mprotect(danger_barrier_page, 4096, 0);
+    mprotect(danger_barrier_page, 4096, 3);
+  }
+  pthread_mutex_unlock(&danger_barrier_mtx);
+}
+#else
+void danger_global_membarrier(void){
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 #endif
 void danger_mutex_wait_lock(sqlite3_mutex *p){
@@ -142,6 +187,10 @@ struct sqlite3_mutex {
 #if !defined(NDEBUG) || defined(SQLITE_DEBUG)
 static int pthreadMutexHeld(sqlite3_mutex *p){
 #ifdef SQLITE_DANGER
+  if( __atomic_load_n(&p->mode, __ATOMIC_RELAXED)!=2 ){
+    return __atomic_load_n(&p->bias_owner, __ATOMIC_RELAXED)==danger_current_tid()
+        && __atomic_load_n(&p->bias_depth, __ATOMIC_RELAXED)>0;
+  }
   u64 cur = __atomic_load_n(&p->owner_waiters, __ATOMIC_RELAXED);
   if( p->kind==0 ) return (cur >> 1) == 1;
   return (cur >> 1) == danger_current_tid();
@@ -258,6 +307,7 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
       p = sqlite3MallocZero( sizeof(*p) );
       if( p ){
 #ifdef SQLITE_DANGER
+        p->bias_owner = danger_current_tid();
         p->kind = 1;
         pthread_mutex_init(&p->wait_mtx, 0);
         pthread_cond_init(&p->wait_cv, 0);
@@ -283,6 +333,7 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
       p = sqlite3MallocZero( sizeof(*p) );
       if( p ){
 #ifdef SQLITE_DANGER
+        p->bias_owner = danger_current_tid();
         p->kind = 0;
         pthread_mutex_init(&p->wait_mtx, 0);
         pthread_cond_init(&p->wait_cv, 0);
