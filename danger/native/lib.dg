@@ -5570,3 +5570,147 @@ pub unsafe extern "C" fn danger_where_range_adjust(
 ) -> i16 {
     sqlite_where_range_adjust(truth_prob, wt_flags, n_new) as i16
 }
+
+// ---------------------------------------------------------------------------
+// Adaptive 3-state fast-path mutex (verified in danger/mutex/fast_mutex.dg
+// under sequential consistency and weak memory --arch x86_64 / --arch aarch64).
+//
+// `owner_waiters`:
+//   0                => unlocked, no waiters
+//   (owner << 1)     => locked uncontended (owner=1 for FAST, tls_tid>=2 for RECURSIVE)
+//   (owner << 1) | 1 => locked with potential waiters on wait_cv
+// ---------------------------------------------------------------------------
+
+use std::sync::atomic::AtomicU64;
+
+#[repr(C)]
+pub struct DangerMutex {
+    pub owner_waiters: AtomicU64,
+    pub depth: u32,
+    pub kind: u32,
+    pub n_waiters: u32,
+    pub _pad: u32,
+}
+
+unsafe extern "C" {
+    fn danger_current_tid() -> u64;
+    fn danger_mutex_wait_lock(m: *mut DangerMutex);
+    fn danger_mutex_wait_unlock(m: *mut DangerMutex);
+    fn danger_mutex_cond_wait(m: *mut DangerMutex);
+    fn danger_mutex_cond_signal(m: *mut DangerMutex);
+}
+
+#[inline(never)]
+unsafe fn danger_mutex_enter_slow(m: *mut DangerMutex, tag: u64, is_rec: bool) {
+    // Brief adaptive spin for short uncontended/lightly-contended sections (pcache1, mem0)
+    let mut spins = 0u32;
+    while spins < 16 {
+        if (*m).owner_waiters.load(Ordering::Relaxed) == 0 {
+            if (*m).owner_waiters.compare_exchange(0, tag, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                if is_rec { (*m).depth = 1; }
+                return;
+            }
+        }
+        core::hint::spin_loop();
+        spins += 1;
+    }
+
+    danger_mutex_wait_lock(m);
+    loop {
+        let cur = (*m).owner_waiters.load(Ordering::Relaxed);
+        if cur == 0 {
+            let want = if (*m).n_waiters > 0 { tag | 1 } else { tag };
+            if (*m).owner_waiters.compare_exchange(0, want, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                if is_rec { (*m).depth = 1; }
+                danger_mutex_wait_unlock(m);
+                return;
+            }
+            continue;
+        }
+        if (cur & 1) == 0 {
+            if (*m).owner_waiters.compare_exchange(cur, cur | 1, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+                continue;
+            }
+        }
+        (*m).n_waiters += 1;
+        danger_mutex_cond_wait(m);
+        (*m).n_waiters -= 1;
+    }
+}
+
+#[inline(never)]
+unsafe fn danger_mutex_leave_slow(m: *mut DangerMutex) {
+    danger_mutex_wait_lock(m);
+    (*m).owner_waiters.store(0, Ordering::Release);
+    if (*m).n_waiters > 0 {
+        danger_mutex_cond_signal(m);
+    }
+    danger_mutex_wait_unlock(m);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_mutex_enter(m: *mut DangerMutex) {
+    if (*m).kind == 0 {
+        if (*m).owner_waiters.compare_exchange(0, 2, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            return;
+        }
+        danger_mutex_enter_slow(m, 2, false);
+    } else {
+        let tag = danger_current_tid() << 1;
+        let cur = (*m).owner_waiters.load(Ordering::Relaxed);
+        if (cur & !1u64) == tag {
+            (*m).depth += 1;
+            return;
+        }
+        if cur == 0 && (*m).owner_waiters.compare_exchange(0, tag, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            (*m).depth = 1;
+            return;
+        }
+        danger_mutex_enter_slow(m, tag, true);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_mutex_try(m: *mut DangerMutex) -> i32 {
+    if (*m).kind == 0 {
+        if (*m).owner_waiters.compare_exchange(0, 2, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            0
+        } else {
+            5 // SQLITE_BUSY
+        }
+    } else {
+        let tag = danger_current_tid() << 1;
+        let cur = (*m).owner_waiters.load(Ordering::Relaxed);
+        if (cur & !1u64) == tag {
+            (*m).depth += 1;
+            0
+        } else if cur == 0 && (*m).owner_waiters.compare_exchange(0, tag, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            (*m).depth = 1;
+            0
+        } else {
+            5 // SQLITE_BUSY
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn danger_mutex_leave(m: *mut DangerMutex) {
+    if (*m).kind == 0 {
+        if (*m).owner_waiters.compare_exchange(2, 0, Ordering::Release, Ordering::Relaxed).is_ok() {
+            return;
+        }
+        danger_mutex_leave_slow(m);
+    } else {
+        let d = (*m).depth;
+        if d > 1 {
+            (*m).depth = d - 1;
+            return;
+        }
+        (*m).depth = 0;
+        let cur = (*m).owner_waiters.load(Ordering::Relaxed);
+        if (cur & 1) == 0 && (*m).owner_waiters.compare_exchange(cur, 0, Ordering::Release, Ordering::Relaxed).is_ok() {
+            return;
+        }
+        danger_mutex_leave_slow(m);
+    }
+}

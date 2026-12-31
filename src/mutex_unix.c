@@ -45,6 +45,63 @@
 ** Each SQLite mutex is an instance of the following structure.
 **
 */
+#ifdef SQLITE_DANGER
+struct sqlite3_mutex {
+  u64 owner_waiters;         /* AtomicU64: 0=free, owner<<1=locked, |1=waiters */
+  u32 depth;                 /* Owner-only recursion depth */
+  u32 kind;                  /* 0=FAST, 1=RECURSIVE */
+  u32 n_waiters;             /* Protected by wait_mtx */
+  u32 _pad;
+  pthread_mutex_t wait_mtx;  /* Cold-path contention mutex */
+  pthread_cond_t  wait_cv;   /* Cold-path contention condvar */
+#if SQLITE_MUTEX_NREF || defined(SQLITE_ENABLE_API_ARMOR)
+  int id;
+#endif
+};
+#if SQLITE_MUTEX_NREF || defined(SQLITE_ENABLE_API_ARMOR)
+# define SQLITE3_MUTEX_INITIALIZER(id) \
+     {0, 0, 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, id}
+#else
+# define SQLITE3_MUTEX_INITIALIZER(id) \
+     {0, 0, 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER}
+#endif
+
+#if defined(__APPLE__) && defined(__aarch64__)
+u64 danger_current_tid(void){
+  u64 t;
+  __asm__("mrs %0, tpidrro_el0" : "=r"(t));
+  return (t >> 3) + 2;
+}
+#else
+static _Thread_local __attribute__((tls_model("initial-exec"))) u64 danger_tls_tid_val = 0;
+static volatile u64 danger_next_tid_val = 2;
+static SQLITE_NOINLINE u64 danger_current_tid_slow(void){
+  u64 t = __atomic_fetch_add(&danger_next_tid_val, 1, __ATOMIC_RELAXED);
+  danger_tls_tid_val = t;
+  return t;
+}
+u64 danger_current_tid(void){
+  u64 t = danger_tls_tid_val;
+  if( unlikely(t==0) ) t = danger_current_tid_slow();
+  return t;
+}
+#endif
+void danger_mutex_wait_lock(sqlite3_mutex *p){
+  pthread_mutex_lock(&p->wait_mtx);
+}
+void danger_mutex_wait_unlock(sqlite3_mutex *p){
+  pthread_mutex_unlock(&p->wait_mtx);
+}
+void danger_mutex_cond_wait(sqlite3_mutex *p){
+  pthread_cond_wait(&p->wait_cv, &p->wait_mtx);
+}
+void danger_mutex_cond_signal(sqlite3_mutex *p){
+  pthread_cond_signal(&p->wait_cv);
+}
+extern void danger_mutex_enter(sqlite3_mutex *p);
+extern int  danger_mutex_try(sqlite3_mutex *p);
+extern void danger_mutex_leave(sqlite3_mutex *p);
+#else
 struct sqlite3_mutex {
   pthread_mutex_t mutex;     /* Mutex controlling the lock */
 #if SQLITE_MUTEX_NREF || defined(SQLITE_ENABLE_API_ARMOR)
@@ -63,6 +120,7 @@ struct sqlite3_mutex {
 # define SQLITE3_MUTEX_INITIALIZER(id) { PTHREAD_MUTEX_INITIALIZER, id }
 #else
 #define SQLITE3_MUTEX_INITIALIZER(id) { PTHREAD_MUTEX_INITIALIZER }
+#endif
 #endif
 
 /*
@@ -83,10 +141,20 @@ struct sqlite3_mutex {
 */
 #if !defined(NDEBUG) || defined(SQLITE_DEBUG)
 static int pthreadMutexHeld(sqlite3_mutex *p){
+#ifdef SQLITE_DANGER
+  u64 cur = __atomic_load_n(&p->owner_waiters, __ATOMIC_RELAXED);
+  if( p->kind==0 ) return (cur >> 1) == 1;
+  return (cur >> 1) == danger_current_tid();
+#else
   return (p->nRef!=0 && pthread_equal(p->owner, pthread_self()));
+#endif
 }
 static int pthreadMutexNotheld(sqlite3_mutex *p){
+#ifdef SQLITE_DANGER
+  return !pthreadMutexHeld(p);
+#else
   return p->nRef==0 || pthread_equal(p->owner, pthread_self())==0;
+#endif
 }
 #endif
 
@@ -189,7 +257,11 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
     case SQLITE_MUTEX_RECURSIVE: {
       p = sqlite3MallocZero( sizeof(*p) );
       if( p ){
-#ifdef SQLITE_HOMEGROWN_RECURSIVE_MUTEX
+#ifdef SQLITE_DANGER
+        p->kind = 1;
+        pthread_mutex_init(&p->wait_mtx, 0);
+        pthread_cond_init(&p->wait_cv, 0);
+#elif defined(SQLITE_HOMEGROWN_RECURSIVE_MUTEX)
         /* If recursive mutexes are not available, we will have to
         ** build our own.  See below. */
         pthread_mutex_init(&p->mutex, 0);
@@ -210,7 +282,13 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
     case SQLITE_MUTEX_FAST: {
       p = sqlite3MallocZero( sizeof(*p) );
       if( p ){
+#ifdef SQLITE_DANGER
+        p->kind = 0;
+        pthread_mutex_init(&p->wait_mtx, 0);
+        pthread_cond_init(&p->wait_cv, 0);
+#else
         pthread_mutex_init(&p->mutex, 0);
+#endif
 #if SQLITE_MUTEX_NREF || defined(SQLITE_ENABLE_API_ARMOR)
         p->id = SQLITE_MUTEX_FAST;
 #endif
@@ -241,6 +319,22 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
 ** mutex that it allocates.
 */
 static void pthreadMutexFree(sqlite3_mutex *p){
+#ifdef SQLITE_DANGER
+  assert( p->owner_waiters==0 );
+# ifdef SQLITE_ENABLE_API_ARMOR
+  if( p->id==SQLITE_MUTEX_FAST || p->id==SQLITE_MUTEX_RECURSIVE )
+# endif
+  {
+    pthread_cond_destroy(&p->wait_cv);
+    pthread_mutex_destroy(&p->wait_mtx);
+    sqlite3_free(p);
+  }
+# ifdef SQLITE_ENABLE_API_ARMOR
+  else{
+    (void)SQLITE_MISUSE_BKPT;
+  }
+# endif
+#else
   assert( p->nRef==0 );
 #ifdef SQLITE_ENABLE_API_ARMOR
   if( p->id==SQLITE_MUTEX_FAST || p->id==SQLITE_MUTEX_RECURSIVE )
@@ -253,6 +347,7 @@ static void pthreadMutexFree(sqlite3_mutex *p){
   else{
     (void)SQLITE_MISUSE_BKPT;
   }
+#endif
 #endif
 }
 
@@ -268,6 +363,9 @@ static void pthreadMutexFree(sqlite3_mutex *p){
 ** more than once, the behavior is undefined.
 */
 static void pthreadMutexEnter(sqlite3_mutex *p){
+#ifdef SQLITE_DANGER
+  danger_mutex_enter(p);
+#else
   assert( p->id==SQLITE_MUTEX_RECURSIVE || pthreadMutexNotheld(p) );
 
 #ifdef SQLITE_HOMEGROWN_RECURSIVE_MUTEX
@@ -308,8 +406,12 @@ static void pthreadMutexEnter(sqlite3_mutex *p){
     printf("enter mutex %p (%d) with nRef=%d\n", p, p->trace, p->nRef);
   }
 #endif
+#endif /* SQLITE_DANGER */
 }
 static int pthreadMutexTry(sqlite3_mutex *p){
+#ifdef SQLITE_DANGER
+  return danger_mutex_try(p);
+#else
   int rc;
   assert( p->id==SQLITE_MUTEX_RECURSIVE || pthreadMutexNotheld(p) );
 
@@ -358,6 +460,7 @@ static int pthreadMutexTry(sqlite3_mutex *p){
   }
 #endif
   return rc;
+#endif /* SQLITE_DANGER */
 }
 
 /*
@@ -367,6 +470,9 @@ static int pthreadMutexTry(sqlite3_mutex *p){
 ** is not currently allocated.  SQLite will never do either.
 */
 static void pthreadMutexLeave(sqlite3_mutex *p){
+#ifdef SQLITE_DANGER
+  danger_mutex_leave(p);
+#else
   assert( pthreadMutexHeld(p) );
 #if SQLITE_MUTEX_NREF
   p->nRef--;
@@ -387,6 +493,7 @@ static void pthreadMutexLeave(sqlite3_mutex *p){
     printf("leave mutex %p (%d) with nRef=%d\n", p, p->trace, p->nRef);
   }
 #endif
+#endif /* SQLITE_DANGER */
 }
 
 sqlite3_mutex_methods const *sqlite3DefaultMutex(void){

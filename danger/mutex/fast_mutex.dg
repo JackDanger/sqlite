@@ -1,0 +1,118 @@
+// Adaptive 3-state fast-path mutex for SQLite (SQLITE_MUTEX_FAST and
+// SQLITE_MUTEX_RECURSIVE), verified under sequential consistency and weak
+// memory ordering (`--arch aarch64 --optimize` and `--arch x86_64 --optimize`).
+//
+// State encoding in `owner_waiters`:
+//   0                 => unlocked, no waiters
+//   (owner << 1)      => locked by `owner` (1 or 2), no waiters
+//   (owner << 1) | 1  => locked by `owner`, waiters may be sleeping on wait_cv
+
+variant drop_waiter_bit;
+variant release_before_depth_zero;
+variant skip_cas_acquire;
+
+shared owner_waiters: u8 = 0;
+shared depth: u8 = 0;
+shared depth_owner: u8 = 0;
+shared in_cs: u8 = 0;
+shared completed: u8 = 0;
+shared wait_mtx: Mutex<u8> = 0;
+shared wake_epoch: u8 = 0;
+shared n_waiters: u8 = 0;
+
+proc Worker[i in 0..2] {
+    let tid: u8 = (i as u8) + 1;
+    let tag: u8 = tid * 2;
+    let mut got: bool = false;
+
+    // 1. Outer acquire: single-CAS fast path -> condvar-backed slow path
+    if skip_cas_acquire {
+        let cur: u8 = load owner_waiters;
+        if cur == 0 {
+            store owner_waiters = tag;
+            got = true;
+        }
+    } else {
+        if (cas owner_waiters: 0 => tag).is_ok() {
+            got = true;
+        }
+    }
+
+    while !got {
+        let mut sleep_epoch: u8 = 0;
+        let mut should_sleep: bool = false;
+        lock w = wait_mtx {
+            let cur: u8 = load owner_waiters;
+            if cur == 0 {
+                let want: u8 = if load n_waiters > 0 { tag + 1 } else { tag };
+                if (cas owner_waiters: 0 => want).is_ok() {
+                    got = true;
+                }
+            } else {
+                let mut ok_mark: bool = false;
+                if drop_waiter_bit || (cur % 2) == 1 {
+                    ok_mark = true;
+                } else {
+                    let marked: u8 = cur + 1;
+                    if (cas owner_waiters: cur => marked).is_ok() {
+                        ok_mark = true;
+                    }
+                }
+                if ok_mark {
+                    sleep_epoch = load wake_epoch;
+                    fetch n_waiters += 1;
+                    should_sleep = true;
+                }
+            }
+        }
+        if should_sleep {
+            let _ = load wake_epoch until |v| v > sleep_epoch;
+            fetch n_waiters -= 1;
+        }
+    }
+
+    store depth_owner = tid;
+    store depth = 1;
+    fetch in_cs += 1;
+
+    // 2. Recursive re-entry by worker 0 (zero atomics when already owner)
+    if i == 0 {
+        let cur_r: u8 = load owner_waiters;
+        if (cur_r / 2) == tid {
+            let d1: u8 = load depth;
+            store depth = d1 + 1;
+        }
+        if release_before_depth_zero {
+            store owner_waiters = 0;
+        } else {
+            let d2: u8 = load depth;
+            store depth = d2 - 1;
+        }
+    }
+
+    fetch in_cs -= 1;
+    fetch completed += 1;
+
+    // 3. Outer unlock: single-CAS fast path -> slow path under wait_mtx
+    store depth = 0;
+    store depth_owner = 0;
+    if (cas owner_waiters: tag => 0).is_err() {
+        lock w = wait_mtx {
+            store owner_waiters = 0;
+            if load n_waiters > 0 {
+                fetch wake_epoch += 1;
+            }
+        }
+    }
+}
+
+invariant mutual_exclusion: in_cs <= 1;
+invariant depth_bounded: depth <= 2;
+invariant depth_owner_matches: depth == 0 || (owner_waiters / 2) == depth_owner;
+invariant clean_at_exit: !(Worker[0].done() && Worker[1].done()) || (owner_waiters == 0 && depth == 0 && completed == 2);
+property all_threads_finish: always eventually (Worker[0].done() && Worker[1].done());
+
+expect [] => pass;
+expect [skip_cas_acquire] => violates depth_owner_matches;
+expect [release_before_depth_zero] => violates depth_owner_matches;
+expect [drop_waiter_bit] => deadlock;

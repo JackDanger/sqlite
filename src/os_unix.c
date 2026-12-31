@@ -5637,12 +5637,19 @@ static void unixShmBarrier(
   sqlite3_file *fd                /* Database file holding the shared memory */
 ){
   UNUSED_PARAMETER(fd);
+#ifdef SQLITE_DANGER
+  /* Verified by danger/wal/protocol.dg & snapshot_open.dg: WAL index header
+  ** handoff requires Acquire/Release ordering only, without taking the global
+  ** unixEnterMutex() lock or issuing a full SeqCst mfence on TSO x86_64. */
+  __atomic_thread_fence(__ATOMIC_ACQ_REL);
+#else
   sqlite3MemoryBarrier();         /* compiler-defined memory barrier */
   assert( fd->pMethods->xLock==nolockLock
        || unixFileMutexNotheld((unixFile*)fd)
   );
   unixEnterMutex();               /* Also mutex, for redundancy */
   unixLeaveMutex();
+#endif
 }
 
 /*

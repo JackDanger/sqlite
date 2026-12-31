@@ -222,6 +222,13 @@ void sqlite3MutexWarnOnContention(sqlite3_mutex *p){
 }
 #endif   /* ifdef SQLITE_THREAD_MISUSE_WARNINGS */
 
+#ifdef SQLITE_DANGER
+extern void danger_mutex_enter(sqlite3_mutex *p);
+extern int  danger_mutex_try(sqlite3_mutex *p);
+extern void danger_mutex_leave(sqlite3_mutex *p);
+static int danger_mutex_using_default = 0;
+#endif
+
 /*
 ** Initialize the mutex system.
 */
@@ -241,9 +248,15 @@ int sqlite3MutexInit(void){
       pFrom = multiThreadedCheckMutex();
 #else
       pFrom = sqlite3DefaultMutex();
+# ifdef SQLITE_DANGER
+      danger_mutex_using_default = 1;
+# endif
 #endif
     }else{
       pFrom = sqlite3NoopMutex();
+#ifdef SQLITE_DANGER
+      danger_mutex_using_default = 0;
+#endif
     }
     pTo->xMutexInit = pFrom->xMutexInit;
     pTo->xMutexEnd = pFrom->xMutexEnd;
@@ -327,6 +340,12 @@ void sqlite3_mutex_free(sqlite3_mutex *p){
 */
 void sqlite3_mutex_enter(sqlite3_mutex *p){
   if( p ){
+#ifdef SQLITE_DANGER
+    if( likely(danger_mutex_using_default) ){
+      danger_mutex_enter(p);
+      return;
+    }
+#endif
     assert( sqlite3GlobalConfig.mutex.xMutexEnter );
     sqlite3GlobalConfig.mutex.xMutexEnter(p);
   }
@@ -339,6 +358,11 @@ void sqlite3_mutex_enter(sqlite3_mutex *p){
 int sqlite3_mutex_try(sqlite3_mutex *p){
   int rc = SQLITE_OK;
   if( p ){
+#ifdef SQLITE_DANGER
+    if( likely(danger_mutex_using_default) ){
+      return danger_mutex_try(p);
+    }
+#endif
     assert( sqlite3GlobalConfig.mutex.xMutexTry );
     return sqlite3GlobalConfig.mutex.xMutexTry(p);
   }
@@ -353,6 +377,12 @@ int sqlite3_mutex_try(sqlite3_mutex *p){
 */
 void sqlite3_mutex_leave(sqlite3_mutex *p){
   if( p ){
+#ifdef SQLITE_DANGER
+    if( likely(danger_mutex_using_default) ){
+      danger_mutex_leave(p);
+      return;
+    }
+#endif
     assert( sqlite3GlobalConfig.mutex.xMutexLeave );
     sqlite3GlobalConfig.mutex.xMutexLeave(p);
   }
