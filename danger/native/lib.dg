@@ -2317,6 +2317,11 @@ unsafe fn adjust_size_for_overflow(
     (*p_info).n_size = ((end as usize - p_cell as usize) + 4) as u16;
 }
 
+#[inline(never)]
+unsafe fn get_varint_slow(p: *const u8, v: *mut u64) -> u8 {
+    danger_get_varint(p, v)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_btree_parse_cell_ptr(
     p_cell: *mut u8, min_local: u16, max_local: u16, usable_size: u32, p_info: *mut CellInfo,
@@ -2324,21 +2329,43 @@ pub unsafe extern "C" fn danger_btree_parse_cell_ptr(
     let mut p_iter = p_cell;
     let mut n_payload = *p_iter as u64;
     if n_payload >= 0x80 {
-        let p_end = p_iter.add(8);
-        n_payload &= 0x7f;
-        loop {
-            p_iter = p_iter.add(1);
-            let b = *p_iter;
-            n_payload = (n_payload << 7) | ((b & 0x7f) as u64);
-            if b < 0x80 || p_iter >= p_end { break; }
+        let b1 = *p_iter.add(1) as u64;
+        if b1 < 0x80 {
+            n_payload = ((n_payload & 0x7f) << 7) | b1;
+            p_iter = p_iter.add(2);
+        } else {
+            let mut tmp = 0u64;
+            let n = get_varint_slow(p_iter, &mut tmp);
+            n_payload = tmp & 0xffff_ffffu64;
+            p_iter = p_iter.add(n as usize);
         }
-        n_payload &= 0xffff_ffffu64;
+    } else {
+        p_iter = p_iter.add(1);
     }
-    p_iter = p_iter.add(1);
 
-    let mut i_key = 0u64;
-    let n_key_bytes = danger_get_varint(p_iter, &mut i_key);
-    p_iter = p_iter.add(n_key_bytes as usize);
+    let k0 = *p_iter as u64;
+    let i_key: u64;
+    if k0 < 0x80 {
+        i_key = k0;
+        p_iter = p_iter.add(1);
+    } else {
+        let k1 = *p_iter.add(1) as u64;
+        if k1 < 0x80 {
+            i_key = ((k0 & 0x7f) << 7) | k1;
+            p_iter = p_iter.add(2);
+        } else {
+            let k2 = *p_iter.add(2) as u64;
+            if k2 < 0x80 {
+                i_key = ((k0 & 0x7f) << 14) | ((k1 & 0x7f) << 7) | k2;
+                p_iter = p_iter.add(3);
+            } else {
+                let mut tmp = 0u64;
+                let n_key_bytes = get_varint_slow(p_iter, &mut tmp);
+                i_key = tmp;
+                p_iter = p_iter.add(n_key_bytes as usize);
+            }
+        }
+    }
 
     (*p_info).n_key = i_key as i64;
     (*p_info).n_payload = n_payload as u32;
