@@ -2571,13 +2571,16 @@ const MEM_EPHEM: u16 = 0x4000;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_vdbe_serial_type_len(serial_type: u32) -> u32 {
-    sqlite_vdbe_serial_type_len(serial_type)
+    if serial_type >= 12 {
+        (serial_type - 12) >> 1
+    } else {
+        *SMALL_TYPE_SIZES.as_ptr().add(serial_type as usize) as u32
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_vdbe_one_byte_serial_type_len(serial_type: u8) -> u8 {
-    debug_assert!(serial_type < 128);
-    sqlite_vdbe_one_byte_serial_type_len(serial_type)
+    *SMALL_TYPE_SIZES.as_ptr().add((serial_type & 0x7f) as usize)
 }
 
 #[unsafe(no_mangle)]
