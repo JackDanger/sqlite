@@ -1823,19 +1823,22 @@ pub unsafe extern "C" fn danger_btree_table_search(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_add_i64(pa: *mut i64, b: i64) -> i32 {
     let (res, ov) = (*pa).overflowing_add(b);
-    if ov { 1 } else { *pa = res; 0 }
+    *pa = res;
+    ov as i32
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_sub_i64(pa: *mut i64, b: i64) -> i32 {
     let (res, ov) = (*pa).overflowing_sub(b);
-    if ov { 1 } else { *pa = res; 0 }
+    *pa = res;
+    ov as i32
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_mul_i64(pa: *mut i64, b: i64) -> i32 {
     let (res, ov) = (*pa).overflowing_mul(b);
-    if ov { 1 } else { *pa = res; 0 }
+    *pa = res;
+    ov as i32
 }
 
 #[unsafe(no_mangle)]
@@ -2317,11 +2320,6 @@ unsafe fn adjust_size_for_overflow(
     (*p_info).n_size = ((end as usize - p_cell as usize) + 4) as u16;
 }
 
-#[inline(never)]
-unsafe fn get_varint_slow(p: *const u8, v: *mut u64) -> u8 {
-    danger_get_varint(p, v)
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_btree_parse_cell_ptr(
     p_cell: *mut u8, min_local: u16, max_local: u16, usable_size: u32, p_info: *mut CellInfo,
@@ -2329,19 +2327,17 @@ pub unsafe extern "C" fn danger_btree_parse_cell_ptr(
     let mut p_iter = p_cell;
     let mut n_payload = *p_iter as u64;
     if n_payload >= 0x80 {
-        let b1 = *p_iter.add(1) as u64;
-        if b1 < 0x80 {
-            n_payload = ((n_payload & 0x7f) << 7) | b1;
-            p_iter = p_iter.add(2);
-        } else {
-            let mut tmp = 0u64;
-            let n = get_varint_slow(p_iter, &mut tmp);
-            n_payload = tmp & 0xffff_ffffu64;
-            p_iter = p_iter.add(n as usize);
+        let p_end = p_iter.add(8);
+        n_payload &= 0x7f;
+        loop {
+            p_iter = p_iter.add(1);
+            let b = *p_iter;
+            n_payload = (n_payload << 7) | ((b & 0x7f) as u64);
+            if b < 0x80 || p_iter >= p_end { break; }
         }
-    } else {
-        p_iter = p_iter.add(1);
+        n_payload &= 0xffff_ffffu64;
     }
+    p_iter = p_iter.add(1);
 
     let k0 = *p_iter as u64;
     let i_key: u64;
@@ -2359,10 +2355,21 @@ pub unsafe extern "C" fn danger_btree_parse_cell_ptr(
                 i_key = ((k0 & 0x7f) << 14) | ((k1 & 0x7f) << 7) | k2;
                 p_iter = p_iter.add(3);
             } else {
-                let mut tmp = 0u64;
-                let n_key_bytes = get_varint_slow(p_iter, &mut tmp);
-                i_key = tmp;
-                p_iter = p_iter.add(n_key_bytes as usize);
+                let mut v = ((k0 & 0x7f) << 14) | ((k1 & 0x7f) << 7) | (k2 & 0x7f);
+                let mut idx = 3usize;
+                loop {
+                    let b = *p_iter.add(idx);
+                    if idx == 8 {
+                        v = (v << 8) | (b as u64);
+                        idx = 9;
+                        break;
+                    }
+                    v = (v << 7) | ((b & 0x7f) as u64);
+                    idx += 1;
+                    if b < 0x80 { break; }
+                }
+                i_key = v;
+                p_iter = p_iter.add(idx);
             }
         }
     }
