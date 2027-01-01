@@ -4127,10 +4127,29 @@ pub unsafe extern "C" fn danger_instr_search(
 ) -> i32 {
     let first = *z_needle;
     if n_needle == 1 && is_text != 0 && first < 0x80 && n_haystack > 0 {
-        return sqlite_instr_ascii_byte(
-            core::slice::from_raw_parts(z_haystack, n_haystack as usize),
-            first,
-        );
+        let mut p = z_haystack;
+        let mut rem = n_haystack as usize;
+        let mut pos = 1i32;
+        if cfg!(target_endian = "little") {
+            let splat = (first as u64).wrapping_mul(0x0101_0101_0101_0101u64);
+            while rem >= 8 {
+                let word = core::ptr::read_unaligned(p.cast::<u64>());
+                let x = word ^ splat;
+                let has_match = x.wrapping_sub(0x0101_0101_0101_0101u64) & !x & 0x8080_8080_8080_8080u64;
+                let has_non_ascii = word & 0x8080_8080_8080_8080u64;
+                if (has_match | has_non_ascii) != 0 {
+                    if has_non_ascii == 0 {
+                        return pos + (has_match.trailing_zeros() >> 3) as i32;
+                    }
+                    break;
+                }
+                p = p.add(8);
+                rem -= 8;
+                pos += 8;
+            }
+        }
+        let tail = sqlite_instr_ascii_byte(core::slice::from_raw_parts(p, rem), first);
+        return if tail > 0 { pos - 1 + tail } else { 0 };
     }
     let mut n = 1i32;
     while n_needle <= n_haystack {
