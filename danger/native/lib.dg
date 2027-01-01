@@ -2047,6 +2047,22 @@ pub unsafe extern "C" fn danger_sorter_cmp_real(
 // SQL substr() UTF-8 character skip and byte-range calculation (src/func.c).
 #[inline(always)]
 unsafe fn substr_skip_chars(mut z: *const u8, z_end: *const u8, mut n: i64) -> *const u8 {
+    if n > 0 && (z_end as usize) >= (z as usize) + 16 {
+        let z_last16 = z_end.sub(16);
+        loop {
+            let w0 = std::ptr::read_unaligned(z.cast::<u64>());
+            let w1 = std::ptr::read_unaligned(z.add(8).cast::<u64>());
+            let bad0 = (w0.wrapping_sub(0x0101_0101_0101_0101u64) | w0) & 0x8080_8080_8080_8080u64;
+            let bad1 = (w1.wrapping_sub(0x0101_0101_0101_0101u64) | w1) & 0x8080_8080_8080_8080u64;
+            if (bad0 | bad1) != 0 {
+                break;
+            }
+            if n <= 16 { return z.add(n as usize); }
+            z = z.add(16);
+            n -= 16;
+            if z > z_last16 { break; }
+        }
+    }
     if n > 0 && (z_end as usize) >= (z as usize) + 8 {
         let z_last = z_end.sub(8);
         loop {
@@ -2077,23 +2093,27 @@ unsafe fn substr_skip_chars(mut z: *const u8, z_end: *const u8, mut n: i64) -> *
     z
 }
 
+#[inline(never)]
+unsafe fn substr_count_utf8_len(mut cur: *const u8) -> i64 {
+    let mut len = 0i64;
+    while *cur != 0 {
+        len += 1;
+        let b = *cur;
+        cur = cur.add(1);
+        if b >= 0xc0 {
+            while (*cur & 0xc0) == 0x80 { cur = cur.add(1); }
+        }
+    }
+    len
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_substr_text_range(
     z: *const u8, n_bytes: i32, mut p1: i64, mut p2: i64, has_p2: i32,
     start_out: *mut *const u8, len_out: *mut u64,
 ) {
     if p1 < 0 {
-        let mut len = 0i64;
-        let mut cur = z;
-        while *cur != 0 {
-            len += 1;
-            let b = *cur;
-            cur = cur.add(1);
-            if b >= 0xc0 {
-                while (*cur & 0xc0) == 0x80 { cur = cur.add(1); }
-            }
-        }
-        p1 += len;
+        p1 += substr_count_utf8_len(z);
         if p1 < 0 {
             if p2 < 0 {
                 p2 = 0;

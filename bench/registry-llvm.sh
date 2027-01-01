@@ -240,8 +240,11 @@ for name, result, params in [
     s = re.sub(pattern, rf'define {ret_nd}\1{ext}{result} @danger_{name}({nd_sig}) unnamed_addr',s)
     s = re.sub(symbol, '@danger_'+name,s)
 if os.getenv('SQLITE_DANGER_LTO') == '1':
-    # Only force-inline tiny leaf helpers so LTO does not bloat sqlite3VdbeExec.
-    s = re.sub(r'^(define .*@danger_(?:mutex_enter|mutex_leave|vdbe_serial_type_len|vdbe_one_byte_serial_type_len|varint_len|add_i64|sub_i64|mul_i64|interrupt_get|interrupt_set|wal_hash|wal_frame_page|sorter_cmp_int|sorter_cmp_real)\(.*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
+    # Only force-inline tiny leaf helpers so LTO does not bloat sqlite3VdbeExec;
+    # give mutex_enter/mutex_leave `inlinehint` so LLVM inlines them into small hot
+    # callers (pcache, malloc) without bloating 12k-insn sqlite3VdbeExec.
+    s = re.sub(r'^(define .*@danger_(?:vdbe_serial_type_len|vdbe_one_byte_serial_type_len|get_varint32|put_varint|varint_len|add_i64|sub_i64|mul_i64|interrupt_get|interrupt_set|wal_hash|wal_frame_page|sorter_cmp_int|sorter_cmp_real)\(.*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
+    s = re.sub(r'^(define .*@danger_(?:mutex_enter|mutex_leave)\(.*) #0 ', r'\1 inlinehint #0 ', s, flags=re.M)
     s = re.sub(r'(define internal void @"registry::danger_mutex_(?:enter|leave)_nonbiased#[0-9a-f]+"\([^)]*\)) noinline ', r'\1 cold noinline ', s)
 p.write_text(s)
 PY

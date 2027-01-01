@@ -314,6 +314,7 @@ pub fn sqlite_utf8_lead_len(b: u8) -> u32 {
 
 #[requires(haystack.len() <= 2147483646)]
 #[ensures(|r| r >= 0)]
+#[inline(never)]
 pub fn sqlite_instr_ascii_byte(haystack: &[u8], needle: u8) -> i32 {
     let n: usize = haystack.len();
     let mut i: usize = 0;
