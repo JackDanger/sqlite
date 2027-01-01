@@ -311,3 +311,35 @@ pub fn sqlite_utf8_lead_len(b: u8) -> u32 {
         4
     }
 }
+
+#[requires(haystack.len() <= 2147483646)]
+#[ensures(|r| r >= 0)]
+pub fn sqlite_instr_ascii_byte(haystack: &[u8], needle: u8) -> i32 {
+    let n: usize = haystack.len();
+    let mut i: usize = 0;
+    #[invariant(i <= n)]
+    while i < n {
+        let b: u8 = haystack[i];
+        if b == needle {
+            return (i + 1) as i32;
+        }
+        if b >= 0x80 {
+            let mut pos: usize = i + 1;
+            i = i + 1;
+            #[invariant(i <= n && pos <= i)]
+            while i < n {
+                let c: u8 = haystack[i];
+                if (c & 0xc0) != 0x80 {
+                    pos = pos + 1;
+                }
+                if c == needle {
+                    return pos as i32;
+                }
+                i = i + 1;
+            }
+            return 0;
+        }
+        i = i + 1;
+    }
+    0
+}

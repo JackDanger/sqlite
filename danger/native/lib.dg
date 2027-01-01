@@ -4125,8 +4125,14 @@ pub unsafe extern "C" fn danger_instr_search(
     n_needle: i32,
     is_text: i32,
 ) -> i32 {
-    let mut n = 1i32;
     let first = *z_needle;
+    if n_needle == 1 && is_text != 0 && first < 0x80 && n_haystack > 0 {
+        return sqlite_instr_ascii_byte(
+            core::slice::from_raw_parts(z_haystack, n_haystack as usize),
+            first,
+        );
+    }
+    let mut n = 1i32;
     while n_needle <= n_haystack {
         if *z_haystack == first && memcmp_bytes(z_haystack, z_needle, n_needle as usize) == 0 {
             return n;

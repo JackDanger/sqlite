@@ -360,6 +360,9 @@ unreachable_trap registry::danger_vdbe_cmp_str_coll
 inbounds_proj registry::scan_number_token
 no_overflow registry::scan_number_token
 unreachable_trap registry::scan_number_token
+inbounds_proj registry::sqlite_instr_ascii_byte
+no_overflow registry::sqlite_instr_ascii_byte
+unreachable_trap registry::sqlite_instr_ascii_byte
 inbounds_proj danger_utf8_read
 no_overflow danger_utf8_read
 unreachable_trap danger_utf8_read
