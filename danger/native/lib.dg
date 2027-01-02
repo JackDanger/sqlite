@@ -5595,7 +5595,7 @@ pub unsafe extern "C" fn danger_mutex_enter(m: *mut DangerMutex) {
     let tid = danger_current_tid();
     let md = (*m).mode.load(Ordering::Relaxed);
     if md == 0 && (*m).bias_owner.load(Ordering::Relaxed) == tid {
-        let d = (*m).bias_depth.load(Ordering::Relaxed) + 1;
+        let d = (*m).bias_depth.load(Ordering::Relaxed).wrapping_add(1);
         (*m).bias_depth.store(d, Ordering::Relaxed);
         danger_compiler_barrier();
         if (*m).mode.load(Ordering::Relaxed) == 0 || d > 1 {
@@ -5605,7 +5605,7 @@ pub unsafe extern "C" fn danger_mutex_enter(m: *mut DangerMutex) {
     } else if md == 1 && (*m).bias_owner.load(Ordering::Relaxed) == tid {
         let d = (*m).bias_depth.load(Ordering::Relaxed);
         if d > 0 {
-            (*m).bias_depth.store(d + 1, Ordering::Relaxed);
+            (*m).bias_depth.store(d.wrapping_add(1), Ordering::Relaxed);
             return;
         }
     }
@@ -5621,7 +5621,7 @@ pub unsafe extern "C" fn danger_mutex_try(m: *mut DangerMutex) -> i32 {
         if (*m).kind == 0 && d0 > 0 {
             return 5; // SQLITE_BUSY
         }
-        let d = d0 + 1;
+        let d = d0.wrapping_add(1);
         (*m).bias_depth.store(d, Ordering::Relaxed);
         danger_compiler_barrier();
         if (*m).mode.load(Ordering::Relaxed) == 0 || d > 1 {
@@ -5634,7 +5634,7 @@ pub unsafe extern "C" fn danger_mutex_try(m: *mut DangerMutex) -> i32 {
             if (*m).kind == 0 {
                 return 5;
             }
-            (*m).bias_depth.store(d0 + 1, Ordering::Relaxed);
+            (*m).bias_depth.store(d0.wrapping_add(1), Ordering::Relaxed);
             return 0;
         }
     }
@@ -5664,6 +5664,7 @@ pub unsafe extern "C" fn danger_mutex_try(m: *mut DangerMutex) -> i32 {
     }
 }
 
+#[cold]
 #[inline(never)]
 unsafe fn danger_mutex_leave_nonbiased(m: *mut DangerMutex, md: u32) {
     if md == 1 {
@@ -5699,7 +5700,7 @@ pub unsafe extern "C" fn danger_mutex_leave(m: *mut DangerMutex) {
     if md == 0 {
         let d = (*m).bias_depth.load(Ordering::Relaxed);
         danger_compiler_barrier();
-        (*m).bias_depth.store(d - 1, Ordering::Relaxed);
+        (*m).bias_depth.store(d.wrapping_sub(1), Ordering::Relaxed);
         return;
     }
     danger_mutex_leave_nonbiased(m, md);
