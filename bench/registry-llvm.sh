@@ -120,7 +120,7 @@ feat = re.search(r'"target-features"="([^"]*)"', probe).group(1)
 print(dl, tr, cpu, feat)
 PY
 )
-"$emit" emit --hosted --lib --crate registry --target "$mir_target" --machine weak \
+"$emit" emit --hosted --lib --crate registry --target "$mir_target" --machine c11 \
   --target-datalayout "$host_dl" --target-triple "$host_tr" \
   --target-cpu "$host_cpu" --target-feature "$host_feat" \
   --proof-facts "$out/all.pfacts" \

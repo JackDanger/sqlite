@@ -830,6 +830,7 @@ static const struct compareInfo likeInfoAlt = { '%', '_',   0, 0 };
 */
 #ifdef SQLITE_DANGER
 extern int danger_pattern_compare(const u8*, const u8*, const struct compareInfo*, u32);
+extern int danger_pattern_compare_len(const u8*, const u8*, int, const struct compareInfo*, u32);
 #endif
 static int patternCompare(
   const u8 *zPattern,              /* The glob pattern */
@@ -1086,8 +1087,16 @@ static void likeFunc(
 #ifdef SQLITE_TEST
     sqlite3_like_count++;
 #endif
+#ifdef SQLITE_DANGER
+    {
+      int nA = sqlite3_value_bytes(argv[1]);
+      sqlite3_result_int(context,
+                        danger_pattern_compare_len(zB, zA, nA, pInfo, escape)==SQLITE_MATCH);
+    }
+#else
     sqlite3_result_int(context,
                       patternCompare(zB, zA, pInfo, escape)==SQLITE_MATCH);
+#endif
   }
 }
 

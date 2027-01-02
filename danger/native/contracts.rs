@@ -318,42 +318,7 @@ pub fn sqlite_instr_ascii_byte(haystack: &[u8], needle: u8) -> i32 {
     if n > 2147483646 {
         return 0;
     }
-    let splat: u64 = (needle as u64).wrapping_mul(0x0101_0101_0101_0101u64);
     let mut i: usize = 0;
-    #[invariant(i <= n)]
-    while n - i >= 8 {
-        let word: u64 = (haystack[i] as u64)
-            | ((haystack[i + 1] as u64) << 8)
-            | ((haystack[i + 2] as u64) << 16)
-            | ((haystack[i + 3] as u64) << 24)
-            | ((haystack[i + 4] as u64) << 32)
-            | ((haystack[i + 5] as u64) << 40)
-            | ((haystack[i + 6] as u64) << 48)
-            | ((haystack[i + 7] as u64) << 56);
-        let x: u64 = word ^ splat;
-        let has_match: u64 = x.wrapping_sub(0x0101_0101_0101_0101u64) & !x & 0x8080_8080_8080_8080u64;
-        let has_non_ascii: u64 = word & 0x8080_8080_8080_8080u64;
-        if (has_match | has_non_ascii) != 0 {
-            if has_non_ascii == 0 {
-                let mut off: usize = 0;
-                let mut m: u64 = has_match;
-                if (m & 0x0000_0000_ffff_ffffu64) == 0 {
-                    off = off + 4;
-                    m = m >> 32;
-                }
-                if (m & 0x0000_0000_0000_ffffu64) == 0 {
-                    off = off + 2;
-                    m = m >> 16;
-                }
-                if (m & 0x0000_0000_0000_00ffu64) == 0 {
-                    off = off + 1;
-                }
-                return (i + 1 + off) as i32;
-            }
-            break;
-        }
-        i = i + 8;
-    }
     #[invariant(i <= n)]
     while i < n {
         let b: u8 = haystack[i];
@@ -386,22 +351,6 @@ pub fn sqlite_substr_skip_chars(s: &[u8], n_chars: usize) -> usize {
     let n: usize = s.len();
     let mut i: usize = 0;
     let mut rem: usize = n_chars;
-    #[invariant(i <= n)]
-    while rem >= 8 && n - i >= 8 {
-        let word: u64 = (s[i] as u64)
-            | ((s[i + 1] as u64) << 8)
-            | ((s[i + 2] as u64) << 16)
-            | ((s[i + 3] as u64) << 24)
-            | ((s[i + 4] as u64) << 32)
-            | ((s[i + 5] as u64) << 40)
-            | ((s[i + 6] as u64) << 48)
-            | ((s[i + 7] as u64) << 56);
-        if ((word.wrapping_sub(0x0101_0101_0101_0101u64) | word) & 0x8080_8080_8080_8080u64) != 0 {
-            break;
-        }
-        i = i + 8;
-        rem = rem - 8;
-    }
     #[invariant(i <= n)]
     while rem > 0 && i < n {
         let b: u8 = s[i];
@@ -679,5 +628,20 @@ pub fn sqlite_jsonb_payload_size_slice(
         return 0;
     }
     out_sz[0] = sz;
+    n
+}
+
+#[ensures(|r| r <= s.len())]
+pub fn sqlite_pattern_find2_slice(s: &[u8], s0: u8, s1: u8) -> usize {
+    let n: usize = s.len();
+    let mut i: usize = 0;
+    #[invariant(i <= n)]
+    while i < n {
+        let b: u8 = s[i];
+        if b == 0 || b == s0 || b == s1 {
+            return i;
+        }
+        i = i + 1;
+    }
     n
 }
