@@ -452,7 +452,7 @@ static void substrFunc(
     {
       const unsigned char *s1 = 0;
       u64 outLen = 0;
-      danger_substr_text_range(z, sqlite3_value_bytes(argv[0]), p1, p2, argc==3, &s1, &outLen);
+      danger_substr_text_range(z, argv[0]->n, p1, p2, argc==3, &s1, &outLen);
       sqlite3_result_text64(context, (const char*)s1, outLen, SQLITE_TRANSIENT, SQLITE_UTF8);
       return;
     }
@@ -1089,7 +1089,7 @@ static void likeFunc(
 #endif
 #ifdef SQLITE_DANGER
     {
-      int nA = sqlite3_value_bytes(argv[1]);
+      int nA = argv[1]->n;
       sqlite3_result_int(context,
                         danger_pattern_compare_len(zB, zA, nA, pInfo, escape)==SQLITE_MATCH);
     }
