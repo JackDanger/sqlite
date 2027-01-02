@@ -1694,7 +1694,10 @@ pub unsafe extern "C" fn danger_record_cmp_str(
         return 0;
     }
     let n_cmp = if n2 < n_str { n2 } else { n_str } as usize;
-    let cmp = memcmp(p_key1.add(sz_hdr as usize), z2, n_cmp);
+    let cmp = sqlite_memcmp_slice(
+        std::slice::from_raw_parts(p_key1.add(sz_hdr as usize), n_cmp),
+        std::slice::from_raw_parts(z2, n_cmp),
+    );
     if cmp > 0 {
         r2
     } else if cmp < 0 {
@@ -1772,7 +1775,10 @@ pub unsafe extern "C" fn danger_binary_cmp(
     n1: i32, p1: *const u8, n2: i32, p2: *const u8,
 ) -> i32 {
     let n = if n1 < n2 { n1 } else { n2 } as usize;
-    let rc = memcmp(p1, p2, n);
+    let rc = sqlite_memcmp_slice(
+        std::slice::from_raw_parts(p1, n),
+        std::slice::from_raw_parts(p2, n),
+    );
     if rc == 0 { n1 - n2 } else { rc }
 }
 
@@ -1906,7 +1912,11 @@ pub unsafe extern "C" fn danger_sorter_cmp_text(
     let mut n2 = *p2.add(1) as u32;
     if n2 >= 0x80 { danger_get_varint32(p2.add(1), &mut n2); }
     let min_n = if n1 < n2 { n1 } else { n2 };
-    let mut res = memcmp(v1, v2, ((min_n.wrapping_sub(13)) >> 1) as usize);
+    let n_cmp = ((min_n.wrapping_sub(13)) >> 1) as usize;
+    let mut res = sqlite_memcmp_slice(
+        std::slice::from_raw_parts(v1, n_cmp),
+        std::slice::from_raw_parts(v2, n_cmp),
+    );
     if res == 0 {
         res = (n1 as i32) - (n2 as i32);
     }
