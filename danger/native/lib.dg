@@ -1671,29 +1671,48 @@ pub unsafe extern "C" fn danger_record_cmp_str(
     z2: *const u8, n2: i32, r1: i32, r2: i32, default_rc: i32, n_field: i32,
     eq_seen: *mut u8, err_code: *mut u8,
 ) -> i32 {
-    if n_key1 < 3 || n2 < 0 {
-        return danger_vdbe_cmp_fallback(n_key1, p_key1, p_pkey2, 0);
+    let b1 = *p_key1.add(1) as i8;
+    let serial_type: i32 = if b1 < 0 {
+        let b2 = *p_key1.add(2);
+        if b2 >= 0x80 {
+            return danger_vdbe_cmp_fallback(n_key1, p_key1, p_pkey2, 0);
+        }
+        (((b1 as u8 & 0x7f) as i32) << 7) | (b2 as i32)
+    } else {
+        b1 as i32
+    };
+    if serial_type < 12 {
+        return r1;
     }
-    let rc = sqlite_record_cmp_str_slice(
-        core::slice::from_raw_parts(p_key1, n_key1 as usize),
-        core::slice::from_raw_parts(z2, n2 as usize),
-    );
-    if rc == 2 {
-        return danger_vdbe_cmp_fallback(n_key1, p_key1, p_pkey2, 0);
+    if (serial_type & 1) == 0 {
+        return r2;
     }
-    if rc == -2 {
+    let sz_hdr = *p_key1 as i32;
+    let n_str = (serial_type - 12) >> 1;
+    if sz_hdr + n_str > n_key1 {
         *err_code = 11; // SQLITE_CORRUPT
         return 0;
     }
-    if rc > 0 {
+    let n_cmp = if n2 < n_str { n2 } else { n_str } as usize;
+    let cmp = memcmp(p_key1.add(sz_hdr as usize), z2, n_cmp);
+    if cmp > 0 {
         r2
-    } else if rc < 0 {
+    } else if cmp < 0 {
         r1
-    } else if n_field > 1 {
-        danger_vdbe_cmp_fallback(n_key1, p_key1, p_pkey2, 1)
     } else {
-        *eq_seen = 1;
-        default_rc
+        let diff = n_str - n2;
+        if diff == 0 {
+            if n_field > 1 {
+                danger_vdbe_cmp_fallback(n_key1, p_key1, p_pkey2, 1)
+            } else {
+                *eq_seen = 1;
+                default_rc
+            }
+        } else if diff > 0 {
+            r2
+        } else {
+            r1
+        }
     }
 }
 
