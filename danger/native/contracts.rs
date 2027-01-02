@@ -603,3 +603,123 @@ pub fn sqlite_btree_table_search_slice(
     }
     11
 }
+
+#[ensures(|r| r <= 9)]
+pub fn sqlite_jsonb_payload_size_slice(
+    blob: &[u8],
+    delta: i64,
+    i: u32,
+    out_sz: &mut [u32],
+) -> u32 {
+    let n_blob: usize = blob.len();
+    if out_sz.len() < 1 || n_blob > 2147483647 {
+        return 0;
+    }
+    let idx: usize = i as usize;
+    if idx >= n_blob {
+        out_sz[0] = 0;
+        return 0;
+    }
+    let x: u8 = blob[idx] >> 4;
+    let mut sz: u32 = 0;
+    let mut n: u32 = 0;
+    if x <= 11 {
+        sz = x as u32;
+        n = 1;
+    } else if x == 12 {
+        if idx + 1 >= n_blob {
+            out_sz[0] = 0;
+            return 0;
+        }
+        sz = blob[idx + 1] as u32;
+        n = 2;
+    } else if x == 13 {
+        if idx + 2 >= n_blob {
+            out_sz[0] = 0;
+            return 0;
+        }
+        sz = ((blob[idx + 1] as u32) << 8) | (blob[idx + 2] as u32);
+        n = 3;
+    } else if x == 14 {
+        if idx + 4 >= n_blob {
+            out_sz[0] = 0;
+            return 0;
+        }
+        sz = ((blob[idx + 1] as u32) << 24)
+            | ((blob[idx + 2] as u32) << 16)
+            | ((blob[idx + 3] as u32) << 8)
+            | (blob[idx + 4] as u32);
+        n = 5;
+    } else {
+        if idx + 8 >= n_blob
+            || blob[idx + 1] != 0
+            || blob[idx + 2] != 0
+            || blob[idx + 3] != 0
+            || blob[idx + 4] != 0
+        {
+            out_sz[0] = 0;
+            return 0;
+        }
+        sz = ((blob[idx + 5] as u32) << 24)
+            | ((blob[idx + 6] as u32) << 16)
+            | ((blob[idx + 7] as u32) << 8)
+            | (blob[idx + 8] as u32);
+        n = 9;
+    }
+    let end: i64 = (idx as i64) + (sz as i64) + (n as i64);
+    let nb: i64 = n_blob as i64;
+    if delta >= -2147483648 && delta <= 2147483647 && end > nb && end > nb - delta {
+        out_sz[0] = 0;
+        return 0;
+    }
+    out_sz[0] = sz;
+    n
+}
+
+#[ensures(|r| r >= -2 && r <= 2)]
+pub fn sqlite_record_cmp_str_slice(key1: &[u8], z2: &[u8]) -> i32 {
+    let n_key1: usize = key1.len();
+    if n_key1 < 3 || n_key1 > 2147483647 || z2.len() > 2147483647 {
+        return 2;
+    }
+    let b1: u8 = key1[1];
+    let serial_type: i32 = if b1 >= 0x80 {
+        let b2: u8 = key1[2];
+        if b2 >= 0x80 {
+            return 2;
+        }
+        (((b1 & 0x7f) as i32) << 7) | (b2 as i32)
+    } else {
+        b1 as i32
+    };
+    if serial_type < 12 {
+        return -1;
+    }
+    if (serial_type & 1) == 0 {
+        return 1;
+    }
+    let sz_hdr: usize = key1[0] as usize;
+    let n_str: usize = ((serial_type - 12) >> 1) as usize;
+    if sz_hdr + n_str > n_key1 {
+        return -2;
+    }
+    let n2: usize = z2.len();
+    let n_cmp: usize = if n2 < n_str { n2 } else { n_str };
+    let mut i: usize = 0;
+    #[invariant(i <= n_cmp && sz_hdr + n_cmp <= n_key1 && n_cmp <= n2)]
+    while i < n_cmp {
+        let c1: u8 = key1[sz_hdr + i];
+        let c2: u8 = z2[i];
+        if c1 != c2 {
+            return if c1 > c2 { 1 } else { -1 };
+        }
+        i = i + 1;
+    }
+    if n_str > n2 {
+        1
+    } else if n_str < n2 {
+        -1
+    } else {
+        0
+    }
+}
