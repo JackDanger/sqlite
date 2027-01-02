@@ -274,6 +274,11 @@ int sqlite3MutexInit(void){
     ** that the load of xMutexInit below cannot be satisfied before the
     ** load of xMutexAlloc on processors with weak memory ordering. */
     sqlite3MemoryBarrier();
+#ifdef SQLITE_DANGER
+    if( sqlite3GlobalConfig.mutex.xMutexEnter != sqlite3DefaultMutex()->xMutexEnter ){
+      danger_mutex_using_default = 0;
+    }
+#endif
   }
   assert( sqlite3GlobalConfig.mutex.xMutexInit );
   rc = sqlite3GlobalConfig.mutex.xMutexInit();
@@ -295,6 +300,9 @@ int sqlite3MutexEnd(void){
   if( sqlite3GlobalConfig.mutex.xMutexEnd ){
     rc = sqlite3GlobalConfig.mutex.xMutexEnd();
   }
+#ifdef SQLITE_DANGER
+  danger_mutex_using_default = 0;
+#endif
 
 #ifdef SQLITE_DEBUG
   GLOBAL(int, mutexIsInit) = 0;

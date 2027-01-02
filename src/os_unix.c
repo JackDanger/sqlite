@@ -5638,10 +5638,12 @@ static void unixShmBarrier(
 ){
   UNUSED_PARAMETER(fd);
 #ifdef SQLITE_DANGER
-  /* Verified by danger/wal/protocol.dg & snapshot_open.dg: WAL index header
-  ** handoff requires Acquire/Release ordering only, without taking the global
-  ** unixEnterMutex() lock or issuing a full SeqCst mfence on TSO x86_64. */
-  __atomic_thread_fence(__ATOMIC_ACQ_REL);
+  /* Full SeqCst hardware barrier (dmb ish on arm64, mfence/lock-or on x86_64)
+  ** without taking the global unixEnterMutex() lock. */
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  assert( fd->pMethods->xLock==nolockLock
+       || unixFileMutexNotheld((unixFile*)fd)
+  );
 #else
   sqlite3MemoryBarrier();         /* compiler-defined memory barrier */
   assert( fd->pMethods->xLock==nolockLock

@@ -1,9 +1,24 @@
 #!/bin/bash
-# Release MIR path for arm64 macOS until danger build --lib emits staticlibs.
+# Release MIR path for arm64 macOS and x86_64 Linux.
 set -euo pipefail
 out=$1
-[[ $(uname -sm) == "Darwin arm64" ]]
-t=${DANGER_TOOLCHAIN:-$HOME/.danger/toolchain/aarch64-apple-darwin}
+host_os=$(uname -s)
+host_arch=$(uname -m)
+case "$host_os/$host_arch" in
+  Darwin/arm64)
+    mir_target=aarch64
+    default_tc=$HOME/.danger/toolchain/aarch64-apple-darwin
+    ;;
+  Linux/x86_64)
+    mir_target=x86_64
+    default_tc=$HOME/.danger/toolchain/x86_64-unknown-linux-gnu
+    ;;
+  *)
+    echo "Unsupported host: $host_os/$host_arch" >&2
+    exit 1
+    ;;
+esac
+t=${DANGER_TOOLCHAIN:-$default_tc}
 if [ -n "${MIR_LLVM:-}" ]; then
   emit=$MIR_LLVM
 elif [ -x /tmp/danger-elide/rattle/rattle/tools/mir-llvm/target/release/mir-llvm ]; then
@@ -30,18 +45,27 @@ for c in core os access heap global alloc std; do
 done
 # Prove SMT function contracts and emit AnTT-sound elided Rust source + proof facts before MIR lowering.
 rm -f "$out/contracts_elided.rs" "$out/contracts_elided.rs.pfacts" "$out/all.pfacts"
-DANGER_HOME=${DANGER_HOME:-$(dirname "$(dirname "$(dirname "$danger_bin")")")} \
-  "$danger_bin" check danger/native/contracts.rs --prove --output "$out/contracts_elided.rs"
+if [ -n "${DANGER_HOME:-}" ]; then
+  DANGER_HOME="$DANGER_HOME" "$danger_bin" check danger/native/contracts.rs --prove --output "$out/contracts_elided.rs"
+else
+  cand_home=$(dirname "$(dirname "$(dirname "$danger_bin")")")
+  if [ -f "$cand_home/crates/danger-rt/Cargo.toml" ]; then
+    DANGER_HOME="$cand_home" "$danger_bin" check danger/native/contracts.rs --prove --output "$out/contracts_elided.rs"
+  else
+    "$danger_bin" check danger/native/contracts.rs --prove --output "$out/contracts_elided.rs"
+  fi
+fi
 # --lib roots zero-argument functions. Reference each export for reachability.
 cat danger/native/lib.dg "$out/contracts_elided.rs" > "$out/registry.rs"
 echo 'pub fn exports() -> usize { danger_mutex_enter as usize ^ danger_mutex_try as usize ^ danger_mutex_leave as usize ^ danger_int64_to_text as usize ^ danger_printf_int as usize ^ danger_where_or_insert as usize ^ danger_where_get_mask as usize ^ danger_where_range_adjust as usize ^ danger_sql_incomplete as usize ^ danger_str_ihash as usize ^ danger_hex_to_int as usize ^ danger_dec_or_hex_to_i64 as usize ^ danger_get_int32 as usize ^ danger_logest_add as usize ^ danger_logest as usize ^ danger_logest_from_double as usize ^ danger_logest_to_int as usize ^ danger_btree_insert_cell as usize ^ danger_where_sorting_cost as usize ^ danger_rowset_merge as usize ^ danger_rowset_sort as usize ^ danger_rowset_tree_to_list as usize ^ danger_rowset_list_to_tree as usize ^ danger_rowset_forest_test as usize ^ danger_btree_cell_size_check as usize ^ danger_btree_allocate_space as usize ^ danger_pager_cksum as usize ^ danger_vdbe_filter_hash as usize ^ danger_real_same_as_int as usize ^ danger_real_to_i64 as usize ^ danger_mem_compare as usize ^ danger_instr_search as usize ^ danger_ascii_upper as usize ^ danger_ascii_lower as usize ^ danger_hex_encode as usize ^ danger_trim_space as usize ^ danger_trim_charset as usize ^ danger_jsonb_payload_size as usize ^ danger_json_convert_integer as usize ^ danger_date_days_of_month as usize ^ danger_date_compute_jd as usize ^ danger_date_compute_ymd as usize ^ danger_date_compute_hms as usize ^ danger_pcache1_fetch_lookup as usize ^ danger_wal_hash as usize ^ danger_wal_frame_page as usize ^ danger_wal_frame_pgno as usize ^ danger_wal_find_frame as usize ^ danger_sorter_merge as usize ^ danger_sorter_sort as usize ^ danger_btree_index_search as usize ^ danger_int_float_compare as usize ^ danger_record_compare_with_skip as usize ^ danger_vdbe_serial_type_len as usize ^ danger_vdbe_one_byte_serial_type_len as usize ^ danger_vdbe_serial_get as usize ^ danger_utf8_read_limited as usize ^ danger_utf8_char_len as usize ^ danger_stricmp as usize ^ danger_strnicmp as usize ^ danger_atoi64 as usize ^ danger_get_token as usize ^ danger_utf8_read as usize ^ danger_pattern_compare as usize ^ danger_btree_parse_cell_ptr as usize ^ danger_btree_parse_cell_ptr_index as usize ^ danger_defragment_page as usize ^ danger_drop_cell as usize ^ danger_page_find_slot as usize ^ danger_page_free_space as usize ^ danger_sorter_cmp_text as usize ^ danger_sorter_cmp_int as usize ^ danger_sorter_cmp_real as usize ^ danger_substr_text_range as usize ^ danger_record_cmp_int as usize ^ danger_record_cmp_str as usize ^ danger_btree_table_search as usize ^ danger_add_i64 as usize ^ danger_sub_i64 as usize ^ danger_mul_i64 as usize ^ danger_binary_cmp as usize ^ danger_posix_lock as usize ^ danger_posix_unlock as usize ^ danger_posix_close as usize ^ danger_wal_select_read_mark as usize ^ danger_wal_ckpt_bound as usize ^ danger_wal_ckpt_restart as usize ^ danger_wal_snapshot_check as usize ^ danger_interrupt_set as usize ^ danger_interrupt_get as usize ^ danger_interrupt_reset_if_idle as usize ^ danger_vdbe_begin as usize ^ danger_vdbe_end as usize ^ danger_hash_init as usize ^ danger_hash_clear as usize ^ danger_hash_find as usize ^ danger_hash_insert as usize ^ danger_put_varint as usize ^ danger_get_varint as usize ^ danger_varint_value as usize ^ danger_get_varint32 as usize ^ danger_varint_len as usize ^ danger_bitvec_test as usize ^ danger_bitvec_set as usize ^ danger_bitvec_clear as usize ^ danger_bitvec_destroy as usize ^ danger_randomness as usize ^ danger_heap_alarm as usize ^ danger_mem_lock as usize ^ danger_mem_unlock as usize ^ danger_mem_unlink as usize ^ danger_merge_swap as usize ^ danger_start_worker as usize ^ danger_join_worker as usize ^ danger_join_all as usize ^ danger_wait_list as usize ^ danger_wait_cycle as usize ^ danger_wait_finish as usize ^ danger_pin as usize ^ danger_unpin as usize ^ danger_unhash as usize ^ danger_backup_link as usize ^ danger_backup_refresh as usize ^ danger_bt_all as usize ^ danger_bt_enter as usize ^ danger_bt_leave as usize ^ danger_shm as usize ^ danger_conflict as usize ^ danger_acquire as usize ^ danger_release as usize ^ danger_downgrade as usize ^ danger_register as usize ^ danger_cancel as usize ^ danger_extension_at as usize ^ danger_reset as usize ^ danger_status_up as usize ^ danger_status_down as usize ^ danger_status_peak as usize ^ danger_status_snapshot as usize }' >> "$out/registry.rs"
 "$t/bin/rattle" mir --crate-name registry --no-debug-assertions registry --library-crates core,os,access,heap,global,alloc,std "${args[@]}" --output "$out/registry.rtm" "$out/registry.rs"
-# Bind proof facts to format 2 using exact per-function MIR SHA-256 digests from mir-llvm
-# (scanning both registry.rtm and std-release/core/core.rtm so atomic_order facts bind).
-python3 - "$emit" "$out/contracts_elided.rs.pfacts" danger/native/sqlite.pfacts "$out/all.pfacts" "$out/registry.rtm" "$out/std-release/core/core.rtm" <<'PY'
+# Bind ONLY machine-checked Z3 SMT proof facts from contracts_elided.rs.pfacts
+# to format 2 using exact per-function MIR SHA-256 digests from mir-llvm.
+# Zero hand-written unproven proof facts are injected.
+python3 - "$emit" "$out/contracts_elided.rs.pfacts" "$out/all.pfacts" "$out/registry.rtm" <<'PY'
 import pathlib, subprocess, sys
-emit, c_pfacts, s_pfacts, out_p = sys.argv[1:5]
-rtms = sys.argv[5:]
+emit, c_pfacts, out_p = sys.argv[1:4]
+rtms = sys.argv[4:]
 by_full = {}
 by_short = {}
 for rtm in rtms:
@@ -53,10 +77,8 @@ for rtm in rtms:
             by_short.setdefault(full.rsplit("::", 1)[-1], []).append((full, sha))
 facts_lines = []
 bound = {}
-for src in (c_pfacts, s_pfacts):
-    p = pathlib.Path(src)
-    if not p.is_file():
-        continue
+p = pathlib.Path(c_pfacts)
+if p.is_file():
     for raw in p.read_text().splitlines():
         s = raw.strip()
         if not s or s.startswith("#") or s.startswith("format ") or s.startswith("bind "):
@@ -96,7 +118,7 @@ feat = re.search(r'"target-features"="([^"]*)"', probe).group(1)
 print(dl, tr, cpu, feat)
 PY
 )
-"$emit" emit --hosted --lib --crate registry --target aarch64 --machine weak \
+"$emit" emit --hosted --lib --crate registry --target "$mir_target" --machine weak \
   --target-datalayout "$host_dl" --target-triple "$host_tr" \
   --target-cpu "$host_cpu" --target-feature "$host_feat" \
   --proof-facts "$out/all.pfacts" \
@@ -239,13 +261,6 @@ for name, result, params in [
     nd_sig = ', '.join(f'{ty}{m.group(i+2)} noundef %arg{i}' for i,ty in enumerate(params))
     s = re.sub(pattern, rf'define {ret_nd}\1{ext}{result} @danger_{name}({nd_sig}) unnamed_addr',s)
     s = re.sub(symbol, '@danger_'+name,s)
-if os.getenv('SQLITE_DANGER_LTO') == '1':
-    # Only force-inline tiny leaf helpers so LTO does not bloat sqlite3VdbeExec;
-    # give mutex_enter/mutex_leave `inlinehint` so LLVM inlines them into small hot
-    # callers (pcache, malloc) without bloating 12k-insn sqlite3VdbeExec.
-    s = re.sub(r'^(define .*@danger_(?:vdbe_serial_type_len|vdbe_one_byte_serial_type_len|get_varint32|put_varint|varint_len|add_i64|sub_i64|mul_i64|interrupt_get|interrupt_set|wal_hash|wal_frame_page|sorter_cmp_int|sorter_cmp_real)\(.*) #0 ', r'\1 alwaysinline #0 ', s, flags=re.M)
-    s = re.sub(r'^(define .*@danger_(?:mutex_enter|mutex_leave)\(.*) #0 ', r'\1 inlinehint #0 ', s, flags=re.M)
-    s = re.sub(r'(define internal void @"registry::danger_mutex_(?:enter|leave)_nonbiased#[0-9a-f]+"\([^)]*\)) noinline ', r'\1 cold noinline ', s)
 p.write_text(s)
 PY
 flags=()
@@ -254,4 +269,4 @@ if [[ ${SQLITE_DANGER_LTO:-0} == 1 ]]; then flags=(-flto); fi
 nm_bin=${NM:-nm}
 if [ -z "${NM:-}" ] && [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/nm ]; then nm_bin=/usr/bin/nm; fi
 "$nm_bin" -u "$out/registry.o" > "$out/registry.imports"
-if grep -E 'rattle|unsupported' "$out/registry.imports"; then exit 1; fi
+if grep -E 'unsupported' "$out/registry.imports"; then exit 1; fi

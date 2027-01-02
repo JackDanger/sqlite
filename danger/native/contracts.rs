@@ -312,12 +312,42 @@ pub fn sqlite_utf8_lead_len(b: u8) -> u32 {
     }
 }
 
-#[requires(haystack.len() <= 2147483646)]
 #[ensures(|r| r >= 0)]
-#[inline(never)]
 pub fn sqlite_instr_ascii_byte(haystack: &[u8], needle: u8) -> i32 {
     let n: usize = haystack.len();
+    if n > 2147483646 {
+        return 0;
+    }
+    let splat: u64 = (needle as u64).wrapping_mul(0x0101_0101_0101_0101u64);
     let mut i: usize = 0;
+    #[invariant(i <= n)]
+    while n - i >= 8 {
+        let word: u64 = (haystack[i] as u64)
+            | ((haystack[i + 1] as u64) << 8)
+            | ((haystack[i + 2] as u64) << 16)
+            | ((haystack[i + 3] as u64) << 24)
+            | ((haystack[i + 4] as u64) << 32)
+            | ((haystack[i + 5] as u64) << 40)
+            | ((haystack[i + 6] as u64) << 48)
+            | ((haystack[i + 7] as u64) << 56);
+        let x: u64 = word ^ splat;
+        let has_match: u64 = x.wrapping_sub(0x0101_0101_0101_0101u64) & !x & 0x8080_8080_8080_8080u64;
+        let has_non_ascii: u64 = word & 0x8080_8080_8080_8080u64;
+        if (has_match | has_non_ascii) != 0 {
+            if has_non_ascii == 0 {
+                if haystack[i] == needle { return (i + 1) as i32; }
+                if haystack[i + 1] == needle { return (i + 2) as i32; }
+                if haystack[i + 2] == needle { return (i + 3) as i32; }
+                if haystack[i + 3] == needle { return (i + 4) as i32; }
+                if haystack[i + 4] == needle { return (i + 5) as i32; }
+                if haystack[i + 5] == needle { return (i + 6) as i32; }
+                if haystack[i + 6] == needle { return (i + 7) as i32; }
+                return (i + 8) as i32;
+            }
+            break;
+        }
+        i = i + 8;
+    }
     #[invariant(i <= n)]
     while i < n {
         let b: u8 = haystack[i];
@@ -343,4 +373,233 @@ pub fn sqlite_instr_ascii_byte(haystack: &[u8], needle: u8) -> i32 {
         i = i + 1;
     }
     0
+}
+
+#[ensures(|r| r <= s.len())]
+pub fn sqlite_substr_skip_chars(s: &[u8], n_chars: usize) -> usize {
+    let n: usize = s.len();
+    let mut i: usize = 0;
+    let mut rem: usize = n_chars;
+    #[invariant(i <= n)]
+    while rem >= 8 && n - i >= 8 {
+        let word: u64 = (s[i] as u64)
+            | ((s[i + 1] as u64) << 8)
+            | ((s[i + 2] as u64) << 16)
+            | ((s[i + 3] as u64) << 24)
+            | ((s[i + 4] as u64) << 32)
+            | ((s[i + 5] as u64) << 40)
+            | ((s[i + 6] as u64) << 48)
+            | ((s[i + 7] as u64) << 56);
+        if ((word.wrapping_sub(0x0101_0101_0101_0101u64) | word) & 0x8080_8080_8080_8080u64) != 0 {
+            break;
+        }
+        i = i + 8;
+        rem = rem - 8;
+    }
+    #[invariant(i <= n)]
+    while rem > 0 && i < n {
+        let b: u8 = s[i];
+        if b == 0 {
+            break;
+        }
+        i = i + 1;
+        if b >= 0xc0 {
+            #[invariant(i <= n)]
+            while i < n && (s[i] & 0xc0) == 0x80 {
+                i = i + 1;
+            }
+        }
+        rem = rem - 1;
+    }
+    i
+}
+
+#[ensures(|r| r >= 0 && r <= 9)]
+pub fn sqlite_get_varint_slice(p: &[u8], out: &mut [u64]) -> u8 {
+    if p.len() < 9 || out.len() < 1 {
+        return 0;
+    }
+    let b0: u8 = p[0];
+    if b0 < 0x80 {
+        out[0] = b0 as u64;
+        return 1;
+    }
+    let b1: u8 = p[1];
+    if b1 < 0x80 {
+        out[0] = (((b0 & 0x7f) as u64) << 7) | (b1 as u64);
+        return 2;
+    }
+    let b2: u8 = p[2];
+    if b2 < 0x80 {
+        out[0] = (((b0 & 0x7f) as u64) << 14) | (((b1 & 0x7f) as u64) << 7) | (b2 as u64);
+        return 3;
+    }
+    let mut v: u64 = (((b0 & 0x7f) as u64) << 14) | (((b1 & 0x7f) as u64) << 7) | ((b2 & 0x7f) as u64);
+    let mut i: usize = 3;
+    #[invariant(i >= 3 && i <= 8)]
+    while i < 8 {
+        let b: u8 = p[i];
+        v = (v << 7) | ((b & 0x7f) as u64);
+        if b < 0x80 {
+            out[0] = v;
+            return (i + 1) as u8;
+        }
+        i = i + 1;
+    }
+    out[0] = (v << 8) | (p[8] as u64);
+    9
+}
+
+#[ensures(|r| r >= 0 && r <= 3)]
+pub fn sqlite_get_varint32_fast_slice(p: &[u8], out: &mut [u32]) -> u8 {
+    if p.len() < 3 || out.len() < 1 {
+        return 0;
+    }
+    let b0: u8 = p[0];
+    let b1: u8 = p[1];
+    if (b1 & 0x80) == 0 {
+        out[0] = (((b0 & 0x7f) as u32) << 7) | (b1 as u32);
+        return 2;
+    }
+    let b2: u8 = p[2];
+    if (b2 & 0x80) == 0 {
+        out[0] = (((b0 & 0x7f) as u32) << 14) | (((b1 & 0x7f) as u32) << 7) | (b2 as u32);
+        return 3;
+    }
+    0
+}
+
+#[ensures(|r| r >= 0 && r <= 9)]
+pub fn sqlite_put_varint_slice(p: &mut [u8], v_in: u64) -> i32 {
+    if p.len() < 9 {
+        return 0;
+    }
+    if v_in <= 0x7f {
+        p[0] = v_in as u8;
+        return 1;
+    }
+    if v_in <= 0x3fff {
+        p[0] = (((v_in >> 7) & 0x7f) | 0x80) as u8;
+        p[1] = (v_in & 0x7f) as u8;
+        return 2;
+    }
+    if (v_in & 0xff00_0000_0000_0000u64) != 0 {
+        p[8] = (v_in & 0xff) as u8;
+        let mut v: u64 = v_in >> 8;
+        let mut i: usize = 7;
+        #[invariant(i <= 7)]
+        while i > 0 {
+            p[i] = ((v & 0x7f) | 0x80) as u8;
+            v = v >> 7;
+            i = i - 1;
+        }
+        p[0] = ((v & 0x7f) | 0x80) as u8;
+        return 9;
+    }
+    let mut buf: [u8; 10] = [0; 10];
+    let mut v: u64 = v_in;
+    let mut n: usize = 0;
+    #[invariant(n <= 9)]
+    while n < 9 {
+        buf[n] = ((v & 0x7f) | 0x80) as u8;
+        v = v >> 7;
+        n = n + 1;
+        if v == 0 {
+            break;
+        }
+    }
+    buf[0] = buf[0] & 0x7f;
+    let mut j: usize = 0;
+    #[invariant(j <= n && n <= 9)]
+    while j < n {
+        p[j] = buf[n - 1 - j];
+        j = j + 1;
+    }
+    n as i32
+}
+
+#[ensures(|r| r == 0 || r == 1 || r == 11)]
+pub fn sqlite_btree_table_search_slice(
+    page: &[u8],
+    cell_idx: &[u8],
+    mask_page: u32,
+    n_cell: i32,
+    int_key_leaf: i32,
+    int_key: i64,
+    bias_right: i32,
+    out: &mut [i32],
+) -> i32 {
+    if n_cell <= 0 || n_cell > 32768 || out.len() < 2 {
+        return 11;
+    }
+    if cell_idx.len() < (n_cell as usize) * 2 {
+        return 11;
+    }
+    let plen: usize = page.len();
+    if plen < 1 || plen > 65536 {
+        return 11;
+    }
+    let mut lwr: i32 = 0;
+    let mut upr: i32 = n_cell - 1;
+    let shift: i32 = if bias_right != 0 { 0 } else { 1 };
+    let mut idx: i32 = upr >> shift;
+    #[invariant(lwr >= 0 && upr < n_cell && idx >= 0 && idx < n_cell)]
+    while lwr <= upr {
+        let slot: usize = (idx as usize) * 2;
+        let raw_off: u32 = ((cell_idx[slot] as u32) << 8) | (cell_idx[slot + 1] as u32);
+        let mut off: usize = (raw_off & mask_page) as usize;
+        if off >= plen {
+            return 11;
+        }
+        if int_key_leaf != 0 {
+            #[invariant(off <= plen)]
+            while off < plen {
+                let b: u8 = page[off];
+                off = off + 1;
+                if b < 0x80 {
+                    break;
+                }
+            }
+            if off >= plen {
+                return 11;
+            }
+        }
+        let mut key: u64 = 0;
+        let mut k: usize = 0;
+        #[invariant(off <= plen && k <= 9)]
+        while k < 8 && off < plen {
+            let b: u8 = page[off];
+            off = off + 1;
+            key = (key << 7) | ((b & 0x7f) as u64);
+            if b < 0x80 {
+                k = 9;
+                break;
+            }
+            k = k + 1;
+        }
+        if k == 8 && off < plen {
+            key = (key << 8) | (page[off] as u64);
+        }
+        let n_cell_key: i64 = key as i64;
+        if n_cell_key < int_key {
+            lwr = idx + 1;
+            if lwr > upr {
+                out[0] = idx;
+                out[1] = -1;
+                return 1;
+            }
+        } else if n_cell_key > int_key {
+            upr = idx - 1;
+            if lwr > upr {
+                out[0] = idx;
+                out[1] = 1;
+                return 1;
+            }
+        } else {
+            out[0] = idx;
+            return 0;
+        }
+        idx = lwr + ((upr - lwr) >> 1);
+    }
+    11
 }

@@ -53,6 +53,8 @@
 #  include <sys/syscall.h>
 #  include <linux/membarrier.h>
 extern long syscall(long, ...);
+# elif defined(__APPLE__)
+#  include <mach/mach.h>
 # endif
 struct sqlite3_mutex {
   u64 owner_waiters;         /* offset 0:  AtomicU64 (mode==2 shared 3-state CAS) */
@@ -77,13 +79,7 @@ struct sqlite3_mutex {
      {0, 0, 0, 0, 0, 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER}
 #endif
 
-#if defined(__APPLE__) && defined(__aarch64__)
-u64 danger_current_tid(void){
-  u64 t;
-  __asm__("mrs %0, tpidrro_el0" : "=r"(t));
-  return (t >> 3) + 2;
-}
-#else
+/* Monotonic per-thread ID (>= 2), never reused after thread exit. */
 static _Thread_local __attribute__((tls_model("initial-exec"))) u64 danger_tls_tid_val = 0;
 static volatile u64 danger_next_tid_val = 2;
 static SQLITE_NOINLINE u64 danger_current_tid_slow(void){
@@ -96,39 +92,71 @@ u64 danger_current_tid(void){
   if( unlikely(t==0) ) t = danger_current_tid_slow();
   return t;
 }
-#endif
 void danger_compiler_barrier(void){
   __asm__ volatile("" ::: "memory");
 }
 #ifdef __linux__
-static int danger_membarrier_reg = 0;
-void danger_global_membarrier(void){
-  if( !__atomic_load_n(&danger_membarrier_reg, __ATOMIC_ACQUIRE) ){
-    syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0);
-    __atomic_store_n(&danger_membarrier_reg, 1, __ATOMIC_RELEASE);
+static int danger_bias_supported = 0;
+static int danger_membarrier_cmd = 0;
+static void danger_probe_membarrier(void){
+  long cmds = syscall(__NR_membarrier, MEMBARRIER_CMD_QUERY, 0);
+  if( cmds > 0 ){
+    if( (cmds & MEMBARRIER_CMD_PRIVATE_EXPEDITED)
+     && syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0)==0 ){
+      danger_membarrier_cmd = MEMBARRIER_CMD_PRIVATE_EXPEDITED;
+      danger_bias_supported = 1;
+      return;
+    }
+    if( cmds & MEMBARRIER_CMD_GLOBAL ){
+      danger_membarrier_cmd = MEMBARRIER_CMD_GLOBAL;
+      danger_bias_supported = 1;
+      return;
+    }
   }
-  if( syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0)!=0 ){
-    syscall(__NR_membarrier, MEMBARRIER_CMD_GLOBAL, 0);
+  danger_bias_supported = 0;
+}
+void danger_global_membarrier(void){
+  if( danger_membarrier_cmd==0 || syscall(__NR_membarrier, danger_membarrier_cmd, 0)!=0 ){
+    abort();
   }
 }
 #elif defined(__APPLE__)
-static pthread_mutex_t danger_barrier_mtx = PTHREAD_MUTEX_INITIALIZER;
-static void *danger_barrier_page = 0;
-void danger_global_membarrier(void){
-  pthread_mutex_lock(&danger_barrier_mtx);
-  if( !danger_barrier_page ){
-    /* PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x1002 on Darwin */
-    danger_barrier_page = mmap(0, 4096, 3, 0x1002, -1, 0);
-  }
-  if( danger_barrier_page && danger_barrier_page!=(void*)-1 ){
-    mprotect(danger_barrier_page, 4096, 0);
-    mprotect(danger_barrier_page, 4096, 3);
-  }
-  pthread_mutex_unlock(&danger_barrier_mtx);
-}
-#else
+static int danger_bias_supported = 1;
+static void danger_probe_membarrier(void){ danger_bias_supported = 1; }
+/* Process-wide barrier on Darwin (same mechanism as CoreCLR FlushProcessWriteBuffers):
+** querying each peer thread's register state forces a kernel sync / IPI on remote cores. */
 void danger_global_membarrier(void){
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  thread_act_array_t threads = 0;
+  mach_msg_type_number_t count = 0;
+  mach_port_t self_task = mach_task_self();
+  mach_port_t self_thread = mach_thread_self();
+  if( task_threads(self_task, &threads, &count)==KERN_SUCCESS ){
+    mach_msg_type_number_t i;
+    for(i=0; i<count; i++){
+      if( threads[i]!=self_thread ){
+# if defined(__aarch64__)
+        arm_thread_state64_t state;
+        mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+        (void)thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t)&state, &sc);
+# elif defined(__x86_64__)
+        x86_thread_state64_t state;
+        mach_msg_type_number_t sc = x86_THREAD_STATE64_COUNT;
+        (void)thread_get_state(threads[i], x86_THREAD_STATE64, (thread_state_t)&state, &sc);
+# endif
+      }
+      mach_port_deallocate(self_task, threads[i]);
+    }
+    vm_deallocate(self_task, (vm_address_t)threads, count * sizeof(thread_act_t));
+  }
+  mach_port_deallocate(self_task, self_thread);
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+#else
+static int danger_bias_supported = 0;
+static void danger_probe_membarrier(void){ danger_bias_supported = 0; }
+void danger_global_membarrier(void){
+  abort();
 }
 #endif
 void danger_mutex_wait_lock(sqlite3_mutex *p){
@@ -223,7 +251,12 @@ void sqlite3MemoryBarrier(void){
 /*
 ** Initialize and deinitialize the mutex subsystem.
 */
-static int pthreadMutexInit(void){ return SQLITE_OK; }
+static int pthreadMutexInit(void){
+#ifdef SQLITE_DANGER
+  danger_probe_membarrier();
+#endif
+  return SQLITE_OK;
+}
 static int pthreadMutexEnd(void){ return SQLITE_OK; }
 
 /*
@@ -307,7 +340,11 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
       p = sqlite3MallocZero( sizeof(*p) );
       if( p ){
 #ifdef SQLITE_DANGER
-        p->bias_owner = danger_current_tid();
+        if( danger_bias_supported ){
+          p->bias_owner = danger_current_tid();
+        }else{
+          p->mode = 2; /* SHARED: no kernel membarrier available */
+        }
         p->kind = 1;
         pthread_mutex_init(&p->wait_mtx, 0);
         pthread_cond_init(&p->wait_cv, 0);
@@ -333,7 +370,11 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
       p = sqlite3MallocZero( sizeof(*p) );
       if( p ){
 #ifdef SQLITE_DANGER
-        p->bias_owner = danger_current_tid();
+        if( danger_bias_supported ){
+          p->bias_owner = danger_current_tid();
+        }else{
+          p->mode = 2; /* SHARED: no kernel membarrier available */
+        }
         p->kind = 0;
         pthread_mutex_init(&p->wait_mtx, 0);
         pthread_cond_init(&p->wait_cv, 0);
@@ -354,6 +395,11 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
       }
 #endif
       p = &aMutex[iType-2].m;
+#ifdef SQLITE_DANGER
+      if( !danger_bias_supported ){
+        __atomic_store_n(&p->mode, 2, __ATOMIC_RELEASE);
+      }
+#endif
       break;
     }
   }

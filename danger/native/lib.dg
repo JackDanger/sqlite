@@ -927,104 +927,40 @@ unsafe fn put_varint64(p: *mut u8, mut v: u64) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_put_varint(p: *mut u8, v: u64) -> i32 {
-    if v <= 0x7f {
-        *p = (v & 0x7f) as u8;
-        return 1;
-    }
-    if v <= 0x3fff {
-        *p = (((v >> 7) & 0x7f) | 0x80) as u8;
-        *p.add(1) = (v & 0x7f) as u8;
-        return 2;
-    }
-    if v <= 0x1f_ffff {
-        *p = (((v >> 14) & 0x7f) | 0x80) as u8;
-        *p.add(1) = (((v >> 7) & 0x7f) | 0x80) as u8;
-        *p.add(2) = (v & 0x7f) as u8;
-        return 3;
-    }
-    put_varint64(p, v)
+    sqlite_put_varint_slice(core::slice::from_raw_parts_mut(p, 9), v)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn danger_get_varint(mut p: *const u8, v: *mut u64) -> u8 {
-    let start = p;
-    let mut key = *p as u64;
-    if key >= 0x80 {
-        p = p.add(1);
-        let mut x = *p;
-        key = (key << 7) ^ (x as u64);
-        if x >= 0x80 {
-            p = p.add(1);
-            x = *p;
-            key = (key << 7) ^ (x as u64);
-            if x >= 0x80 {
-                p = p.add(1);
-                x = *p;
-                key = (key << 7) ^ 0x10204000u64 ^ (x as u64);
-                if x >= 0x80 {
-                    p = p.add(1);
-                    x = *p;
-                    key = (key << 7) ^ 0x4000u64 ^ (x as u64);
-                    if x >= 0x80 {
-                        p = p.add(1);
-                        x = *p;
-                        key = (key << 7) ^ 0x4000u64 ^ (x as u64);
-                        if x >= 0x80 {
-                            p = p.add(1);
-                            x = *p;
-                            key = (key << 7) ^ 0x4000u64 ^ (x as u64);
-                            if x >= 0x80 {
-                                p = p.add(1);
-                                x = *p;
-                                key = (key << 7) ^ 0x4000u64 ^ (x as u64);
-                                if x >= 0x80 {
-                                    p = p.add(1);
-                                    key = (key << 8) ^ 0x8000u64 ^ (*p as u64);
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                key ^= 0x204000u64;
-            }
-        } else {
-            key ^= 0x4000u64;
-        }
-    }
-    *v = key;
-    ((p as usize - start as usize) + 1) as u8
+pub unsafe extern "C" fn danger_get_varint(p: *const u8, v: *mut u64) -> u8 {
+    let mut out = [0u64; 1];
+    let n = sqlite_get_varint_slice(core::slice::from_raw_parts(p, 9), &mut out);
+    *v = out[0];
+    n
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_varint_value(p: *const u8) -> i64 {
-    let mut v = 0u64;
-    danger_get_varint(p, &mut v);
-    v as i64
+    let mut out = [0u64; 1];
+    let _ = sqlite_get_varint_slice(core::slice::from_raw_parts(p, 9), &mut out);
+    out[0] as i64
 }
 
 #[inline(never)]
 unsafe fn get_varint32_slow(p: *const u8, v: *mut u32) -> u8 {
-    let mut v64 = 0u64;
-    let n = danger_get_varint(p, &mut v64);
+    let mut out = [0u64; 1];
+    let n = sqlite_get_varint_slice(core::slice::from_raw_parts(p, 9), &mut out);
     debug_assert!(n > 3 && n <= 9);
-    *v = if v64 > 0xffff_ffffu64 { 0xffff_ffffu32 } else { v64 as u32 };
+    *v = if out[0] > 0xffff_ffffu64 { 0xffff_ffffu32 } else { out[0] as u32 };
     n
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn danger_get_varint32(p: *const u8, v: *mut u32) -> u8 {
-    let b0 = *p;
-    debug_assert!((b0 & 0x80) != 0);
-    let b1 = *p.add(1);
-    if (b1 & 0x80) == 0 {
-        *v = (((b0 & 0x7f) as u32) << 7) | (b1 as u32);
-        return 2;
-    }
-    let b2 = *p.add(2);
-    if (b2 & 0x80) == 0 {
-        *v = (((b0 & 0x7f) as u32) << 14) | (((b1 & 0x7f) as u32) << 7) | (b2 as u32);
-        return 3;
+    let mut out = [0u32; 1];
+    let n = sqlite_get_varint32_fast_slice(core::slice::from_raw_parts(p, 3), &mut out);
+    if n != 0 {
+        *v = out[0];
+        return n;
     }
     get_varint32_slow(p, v)
 }
@@ -1788,42 +1724,26 @@ pub unsafe extern "C" fn danger_btree_table_search(
     mask_page: u32, n_cell: i32, int_key_leaf: i32, int_key: i64, bias_right: i32,
     idx_out: *mut i32, c_out: *mut i32,
 ) -> i32 {
-    let mut lwr: i32 = 0;
-    let mut upr: i32 = n_cell - 1;
-    let mut idx: i32 = upr >> (1 - bias_right);
-    loop {
-        let slot_ptr = a_cell_idx.add((idx as usize) * 2);
-        let raw_off = u16::from_be(std::ptr::read_unaligned(slot_ptr.cast::<u16>())) as u32;
-        let mut p_cell = a_data_ofst.add((mask_page & raw_off) as usize);
-        if int_key_leaf != 0 {
-            loop {
-                let b = *p_cell;
-                p_cell = p_cell.add(1);
-                if b < 0x80 { break; }
-                if p_cell >= a_data_end { return 11; }
-            }
-        }
-        let n_cell_key = danger_varint_value(p_cell);
-        if n_cell_key < int_key {
-            lwr = idx + 1;
-            if lwr > upr {
-                *idx_out = idx;
-                *c_out = -1;
-                return 1;
-            }
-        } else if n_cell_key > int_key {
-            upr = idx - 1;
-            if lwr > upr {
-                *idx_out = idx;
-                *c_out = 1;
-                return 1;
-            }
-        } else {
-            *idx_out = idx;
-            return 0;
-        }
-        idx = (lwr + upr) >> 1;
+    let plen = (a_data_end as usize).wrapping_sub(a_data_ofst as usize);
+    let clen = (n_cell as usize).saturating_mul(2);
+    let mut out = [0i32; 2];
+    let rc = sqlite_btree_table_search_slice(
+        core::slice::from_raw_parts(a_data_ofst, plen),
+        core::slice::from_raw_parts(a_cell_idx, clen),
+        mask_page,
+        n_cell,
+        int_key_leaf,
+        int_key,
+        bias_right,
+        &mut out,
+    );
+    if rc == 0 {
+        *idx_out = out[0];
+    } else if rc == 1 {
+        *idx_out = out[0];
+        *c_out = out[1];
     }
+    rc
 }
 
 #[unsafe(no_mangle)]
@@ -2131,11 +2051,15 @@ pub unsafe extern "C" fn danger_substr_text_range(
         if p2 < -p1 { p2 = p1; } else { p2 = -p2; }
         p1 -= p2;
     }
-    let z_end = z.add(n_bytes as usize);
-    let s1 = substr_skip_chars(z, z_end, p1);
-    let s2 = substr_skip_chars(s1, z_end, p2);
-    *start_out = s1;
-    *len_out = (s2 as usize - s1 as usize) as u64;
+    let s = core::slice::from_raw_parts(z, n_bytes as usize);
+    let o1 = if p1 > 0 { sqlite_substr_skip_chars(s, p1 as usize) } else { 0 };
+    let o2 = if p2 > 0 {
+        o1 + sqlite_substr_skip_chars(core::slice::from_raw_parts(z.add(o1), (n_bytes as usize) - o1), p2 as usize)
+    } else {
+        o1
+    };
+    *start_out = z.add(o1);
+    *len_out = (o2 - o1) as u64;
 }
 
 // UTF-8 decoder (src/utf.c: sqlite3Utf8Read) and LIKE/GLOB pattern matcher
@@ -4147,29 +4071,7 @@ pub unsafe extern "C" fn danger_instr_search(
 ) -> i32 {
     let first = *z_needle;
     if n_needle == 1 && is_text != 0 && first < 0x80 && n_haystack > 0 {
-        let mut p = z_haystack;
-        let mut rem = n_haystack as usize;
-        let mut pos = 1i32;
-        if cfg!(target_endian = "little") {
-            let splat = (first as u64).wrapping_mul(0x0101_0101_0101_0101u64);
-            while rem >= 8 {
-                let word = core::ptr::read_unaligned(p.cast::<u64>());
-                let x = word ^ splat;
-                let has_match = x.wrapping_sub(0x0101_0101_0101_0101u64) & !x & 0x8080_8080_8080_8080u64;
-                let has_non_ascii = word & 0x8080_8080_8080_8080u64;
-                if (has_match | has_non_ascii) != 0 {
-                    if has_non_ascii == 0 {
-                        return pos + (has_match.trailing_zeros() >> 3) as i32;
-                    }
-                    break;
-                }
-                p = p.add(8);
-                rem -= 8;
-                pos += 8;
-            }
-        }
-        let tail = sqlite_instr_ascii_byte(core::slice::from_raw_parts(p, rem), first);
-        return if tail > 0 { pos - 1 + tail } else { 0 };
+        return sqlite_instr_ascii_byte(core::slice::from_raw_parts(z_haystack, n_haystack as usize), first);
     }
     let mut n = 1i32;
     while n_needle <= n_haystack {
