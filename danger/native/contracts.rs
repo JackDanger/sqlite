@@ -335,14 +335,20 @@ pub fn sqlite_instr_ascii_byte(haystack: &[u8], needle: u8) -> i32 {
         let has_non_ascii: u64 = word & 0x8080_8080_8080_8080u64;
         if (has_match | has_non_ascii) != 0 {
             if has_non_ascii == 0 {
-                if haystack[i] == needle { return (i + 1) as i32; }
-                if haystack[i + 1] == needle { return (i + 2) as i32; }
-                if haystack[i + 2] == needle { return (i + 3) as i32; }
-                if haystack[i + 3] == needle { return (i + 4) as i32; }
-                if haystack[i + 4] == needle { return (i + 5) as i32; }
-                if haystack[i + 5] == needle { return (i + 6) as i32; }
-                if haystack[i + 6] == needle { return (i + 7) as i32; }
-                return (i + 8) as i32;
+                let mut off: usize = 0;
+                let mut m: u64 = has_match;
+                if (m & 0x0000_0000_ffff_ffffu64) == 0 {
+                    off = off + 4;
+                    m = m >> 32;
+                }
+                if (m & 0x0000_0000_0000_ffffu64) == 0 {
+                    off = off + 2;
+                    m = m >> 16;
+                }
+                if (m & 0x0000_0000_0000_00ffu64) == 0 {
+                    off = off + 1;
+                }
+                return (i + 1 + off) as i32;
             }
             break;
         }
